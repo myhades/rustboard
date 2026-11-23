@@ -24,6 +24,8 @@ pub fn new_id() -> String {
 
 // Bound concurrent active transfers, not idle clipboard history.
 const MAX_ACTIVE_BATCHES: usize = 8;
+// Allow a peer to catch up after time offline without trusting an arbitrary jump.
+const MAX_PEER_CLOCK_ADVANCE: u64 = 1_000_000;
 
 #[derive(Debug)]
 pub(crate) struct CapacityExceeded(&'static str);
@@ -172,8 +174,16 @@ impl Engine {
     pub fn clock(&self) -> u64 {
         self.clock
     }
-    pub fn observe_clock(&mut self, clock: u64) -> Result<()> {
+    fn check_peer_clock(&self, clock: u64) -> Result<()> {
         ensure!(clock < u64::MAX - 1, "clock exhausted");
+        ensure!(
+            clock.saturating_sub(self.clock) <= MAX_PEER_CLOCK_ADVANCE,
+            "peer clock too far ahead"
+        );
+        Ok(())
+    }
+    pub fn observe_clock(&mut self, clock: u64) -> Result<()> {
+        self.check_peer_clock(clock)?;
         if clock > self.clock {
             self.clock = clock;
             self.save_clock()?;
@@ -445,7 +455,7 @@ impl Engine {
             *html = None;
             *rtf = None;
         }
-        ensure!(offer.event_sequence < u64::MAX - 1, "clock exhausted");
+        self.check_peer_clock(offer.event_sequence)?;
         self.clock = self.clock.max(offer.event_sequence);
         if self.watermark.as_ref().is_some_and(|(seq, device, id)| {
             (*seq, device.as_str(), id.as_str()) >= offer.order_key()
@@ -760,6 +770,43 @@ mod tests {
             .unwrap();
         assert_eq!(offer.event_sequence, 201);
         assert!(established.accept(offer, &fresh.device_id).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn excessive_peer_clock_leaves_current_offer_and_saved_sequence_intact() {
+        let path = std::env::temp_dir().join(new_id());
+        let id = new_id();
+        let mut engine = Engine::new(id.clone());
+        engine.persist_clock(path.clone()).unwrap();
+        let current = engine
+            .local(Content::text("first"), HashMap::new())
+            .unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let mut peer = Engine::new(new_id());
+        peer.observe_clock(current.event_sequence).unwrap();
+        let next = peer.local(Content::text("next"), HashMap::new()).unwrap();
+
+        let mut ahead = next.clone();
+        ahead.event_sequence = current.event_sequence + MAX_PEER_CLOCK_ADVANCE + 1;
+        assert!(engine.observe_clock(ahead.event_sequence).is_err());
+        assert!(engine.accept(ahead, &peer.device_id).is_err());
+        assert_eq!(engine.current.as_ref(), Some(&current));
+        assert_eq!(engine.clock(), current.event_sequence);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+
+        drop(engine);
+        let mut engine = Engine::new(id);
+        engine.persist_clock(path.clone()).unwrap();
+        assert!(engine.accept(next.clone(), &peer.device_id).unwrap());
+        assert!(!engine.accept(next.clone(), &peer.device_id).unwrap());
+        let local = engine
+            .local(Content::text("reply"), HashMap::new())
+            .unwrap();
+        assert_eq!(local.event_sequence, next.event_sequence + 1);
+        assert!(peer.accept(local, &engine.device_id).unwrap());
+        engine
+            .observe_clock(engine.clock() + MAX_PEER_CLOCK_ADVANCE)
+            .unwrap();
         std::fs::remove_file(path).unwrap();
     }
     #[test]

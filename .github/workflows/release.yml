@@ -160,7 +160,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -169,16 +168,22 @@ jobs:
         with:
           name: package-manifests
           path: generated-manifests
-      - name: Propose package manifest update
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Update Homebrew and Scoop on main
         run: |
-          mkdir -p Casks bucket
+          current=$(jq -er .version bucket/rustboard.json)
+          next=$(jq -er .version generated-manifests/bucket/rustboard.json)
+          if [[ "v$next" != "$RELEASE_TAG" ]] || ! grep -Fxq "  version \"$next\"" generated-manifests/Casks/rustboard.rb; then
+            echo "Manifest version does not match $RELEASE_TAG" >&2
+            exit 1
+          fi
+          latest=$(printf '%s\n' "$current" "$next" | sort -V | tail -n 1)
+          if [[ "$latest" != "$next" ]]; then
+            echo "Skipping superseded release $RELEASE_TAG"
+            exit 0
+          fi
           cp generated-manifests/Casks/rustboard.rb Casks/rustboard.rb
           cp generated-manifests/bucket/rustboard.json bucket/rustboard.json
           git add -- Casks/rustboard.rb bucket/rustboard.json
           if git diff --cached --quiet; then exit 0; fi
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Update release package manifests'
-          branch="release-manifests/$RELEASE_TAG"
-          git push origin "HEAD:refs/heads/$branch"
-          gh pr create --base main --head "$branch" --title "Update packages to $RELEASE_TAG" --body "Update Homebrew and Scoop manifests for $RELEASE_TAG."
+          git push origin HEAD:refs/heads/main

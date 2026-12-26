@@ -141,7 +141,7 @@ jobs:
           fi
           git push origin HEAD:refs/heads/main
           gh release create "$RELEASE_TAG" assets/* --target "$(git rev-parse HEAD)" \
-            --title "$RELEASE_TAG - $(date -u +%Y.%m.%d)" --notes-file notes.md --prerelease="$PRERELEASE"
+            --title "$RELEASE_TAG" --notes-file notes.md --prerelease="$PRERELEASE"
       - name: Upload assets to an existing release
         if: github.event_name == 'release'
         run: |

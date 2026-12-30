@@ -41,6 +41,7 @@ fn incoming_control_pushes_changes_without_idle_frames_or_polling() {
     write_frame(
         &mut client,
         &Message::Hello {
+            clock: 0,
             protocol: PROTOCOL_VERSION,
             device_id: b.identity.device(),
         },
@@ -276,6 +277,50 @@ fn three_peer_mesh_delivers_each_change_once() {
 }
 
 #[test]
+fn handshake_aligns_clocks_without_a_live_offer_in_either_direction() {
+    for server_ahead in [true, false] {
+        let (a, b, pa, pb, la, lb) = pair();
+        drop(lb);
+        let (ahead, behind) = if server_ahead { (&a, &b) } else { (&b, &a) };
+        {
+            let mut engine = ahead.engine.lock().unwrap();
+            engine.observe_clock(3738).unwrap();
+            engine
+                .local(Content::text("offline"), Default::default())
+                .unwrap();
+            engine.clear_clipboard();
+        }
+        behind.engine.lock().unwrap().observe_clock(3737).unwrap();
+        let server = a.serve(la, |_| false).unwrap();
+        b.start_sync();
+        wait(|| {
+            a.peer_status(pb.address)["status"] == "connected"
+                && b.peer_status(pa.address)["status"] == "connected"
+        });
+        let mut engine = behind.engine.lock().unwrap();
+        assert_eq!(engine.clock(), 3739);
+        assert!(engine.current.is_none());
+        let next = engine
+            .local(Content::text("online"), Default::default())
+            .unwrap();
+        drop(engine);
+        assert_eq!(next.event_sequence, 3740);
+        wait(|| {
+            ahead
+                .engine
+                .lock()
+                .unwrap()
+                .current
+                .as_ref()
+                .is_some_and(|o| o.offer_id == next.offer_id)
+        });
+        a.shutdown();
+        b.shutdown();
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn incoming_connection_recovers_during_retry_and_after_peer_restart() {
     let (a, b, pa, pb, la, lb) = pair();
     drop(lb);
@@ -327,6 +372,7 @@ fn incoming(identity: &Identity, peer: &Peer) -> StreamOwned<ClientConnection, T
     write_frame(
         &mut stream,
         &Message::Hello {
+            clock: 0,
             protocol: PROTOCOL_VERSION,
             device_id: identity.device(),
         },

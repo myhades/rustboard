@@ -412,18 +412,28 @@ impl Node {
     fn connect_peer(self: Arc<Self>, peer: Peer) {
         let result = (|| -> Result<Option<Arc<Control>>> {
             let mut stream = connect(&self.identity, &peer)?;
+            let clock = self.engine.lock().unwrap().clock();
             write_frame(
                 &mut stream,
                 &Message::Hello {
+                    clock,
                     protocol: PROTOCOL_VERSION,
                     device_id: self.identity.device(),
                 },
             )?;
+            let Message::Hello {
+                protocol,
+                device_id,
+                clock,
+            } = read_frame(&mut stream)?
+            else {
+                anyhow::bail!("expected hello");
+            };
             ensure!(
-                matches!(read_frame(&mut stream)?, Message::Hello { protocol, device_id }
-                    if protocol == PROTOCOL_VERSION && device_id == peer.device()),
+                protocol == PROTOCOL_VERSION && device_id == peer.device(),
                 "identity or protocol mismatch"
             );
+            self.engine.lock().unwrap().observe_clock(clock)?;
             self.control(
                 &peer,
                 rustls::Connection::Client(stream.conn),

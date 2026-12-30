@@ -223,6 +223,7 @@ fn mutual_tls_offer_lazy_read_and_untrusted_rejection() {
         write_frame(
             &mut unknown,
             &Message::Hello {
+                clock: 0,
                 protocol: PROTOCOL_VERSION,
                 device_id: stranger.device(),
             },

@@ -269,6 +269,7 @@ pub enum Message {
     },
     Hello {
         protocol: u16,
+        clock: u64,
         device_id: String,
     },
 }

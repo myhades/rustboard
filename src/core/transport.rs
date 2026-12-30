@@ -180,7 +180,7 @@ impl Node {
                 vec![CertificateDer::from(self.identity.cert.clone())],
                 self.identity.key(),
             )?;
-        config.alpn_protocols = vec![ALPN_V2.to_vec()];
+        config.alpn_protocols = vec![ALPN.to_vec()];
         config.ignore_client_order = prefer_server;
         let mut stream = StreamOwned::new(ServerConnection::new(Arc::new(config))?, socket);
         {
@@ -190,7 +190,7 @@ impl Node {
             }
         }
         ensure!(
-            matches!(stream.conn.alpn_protocol(), Some(ALPN_V2)),
+            matches!(stream.conn.alpn_protocol(), Some(ALPN)),
             "ALPN mismatch"
         );
         let cert = &stream
@@ -234,15 +234,22 @@ impl Node {
                 }
                 Message::Hello {
                     protocol,
+                    clock,
                     device_id,
                 } => {
                     ensure!(
                         protocol == PROTOCOL_VERSION && device_id == peer.device(),
                         "identity or protocol mismatch"
                     );
+                    let clock = {
+                        let mut engine = self.engine.lock().unwrap();
+                        engine.observe_clock(clock)?;
+                        engine.clock()
+                    };
                     write_frame(
                         &mut stream,
                         &Message::Hello {
+                            clock,
                             protocol: PROTOCOL_VERSION,
                             device_id: self.identity.device(),
                         },
@@ -398,7 +405,7 @@ mod tests;
 mod tls;
 use framing::{DataReply, read_v2_data, write_binary_data, write_v2_response};
 pub use ipc::{IpcData, IpcReply, write_ipc_reply};
-use tls::{ALPN_V2, Pins};
+use tls::{ALPN, Pins};
 pub use tls::{Client, Identity, Peer, connect, device_from_pin, fingerprint};
 
 mod transfer;

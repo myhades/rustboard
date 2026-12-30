@@ -229,7 +229,7 @@ impl Drop for HandshakeIo<'_> {
 }
 
 pub type Client = StreamOwned<ClientConnection, TcpStream>;
-pub(super) const ALPN_V2: &[u8] = b"rustboard/2";
+pub(super) const ALPN: &[u8] = b"rustboard/3";
 pub(super) fn crypto_provider() -> rustls::crypto::CryptoProvider {
     let mut provider = rustls::crypto::ring::default_provider();
     let prefer_chacha = {
@@ -262,7 +262,7 @@ pub fn connect(identity: &Identity, peer: &Peer) -> Result<Client> {
             vec![CertificateDer::from(identity.cert.clone())],
             identity.key(),
         )?;
-    config.alpn_protocols = vec![ALPN_V2.to_vec()];
+    config.alpn_protocols = vec![ALPN.to_vec()];
     let socket = TcpStream::connect_timeout(&peer.address, Duration::from_secs(3))?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -276,7 +276,7 @@ pub fn connect(identity: &Identity, peer: &Peer) -> Result<Client> {
         }
     }
     ensure!(
-        matches!(stream.conn.alpn_protocol(), Some(ALPN_V2)),
+        matches!(stream.conn.alpn_protocol(), Some(ALPN)),
         "ALPN mismatch"
     );
     Ok(stream)

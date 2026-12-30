@@ -105,6 +105,14 @@ pub(super) fn object(pending: Rc<Deferred>) -> IDataObject {
                     RegisterClipboardFormatW(w!("FileContents")) as u16,
                     TYMED_ISTREAM,
                 ),
+                format(
+                    RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16,
+                    TYMED_HGLOBAL,
+                ),
+                format(
+                    RegisterClipboardFormatW(w!("Rustboard.Origin.v1")) as u16,
+                    TYMED_HGLOBAL,
+                ),
             ]
         },
     };
@@ -132,6 +140,9 @@ impl IDataObject_Impl for Placeholder_Impl {
         let Some(f) = (unsafe { input.as_ref() }) else {
             return E_POINTER;
         };
+        if let Some(Presentation::Files(object)) = self.pending.ready.get() {
+            return unsafe { object.QueryGetData(input) };
+        }
         if self.formats.iter().any(|a| {
             a.cfFormat == f.cfFormat
                 && a.dwAspect == f.dwAspect

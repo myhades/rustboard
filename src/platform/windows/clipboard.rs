@@ -562,7 +562,7 @@ fn receive(node: &Arc<crate::core::transport::Node>, window: Option<HWND>) -> an
         }
         if matches && let Some(data) = d.ready.get() {
             if let Some(window) = window {
-                publish_ready(window, data)?;
+                finish_deferred(window, data)?;
             }
             return Ok(());
         }
@@ -626,12 +626,22 @@ fn receive(node: &Arc<crate::core::transport::Node>, window: Option<HWND>) -> an
     {
         let _ = d.ready.set(data);
         if let Some(window) = window {
-            return publish_ready(window, d.ready.get().unwrap());
+            return finish_deferred(window, d.ready.get().unwrap());
         }
         return Ok(());
     }
     if let Some(window) = window {
         publish_ready(window, &data)?;
+    }
+    Ok(())
+}
+// File requests are served by the original OLE object, even during a paste.
+// Only text and images need a second publication for their extra representations.
+fn finish_deferred(window: HWND, data: &Presentation) -> anyhow::Result<()> {
+    if let Presentation::Formats(formats) = data
+        && unsafe { GetOpenClipboardWindow() }.is_err()
+    {
+        set_formats(window, formats)?;
     }
     Ok(())
 }

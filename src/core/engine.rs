@@ -131,7 +131,20 @@ impl FileBatch {
         true
     }
 }
+#[derive(Clone, Debug)]
+pub struct Preparation {
+    pub device: String,
+    pub sequence: u64,
+    pub kind: ClipboardKind,
+    pub started: std::time::Instant,
+}
+impl Preparation {
+    pub fn matches(&self, offer: &Offer) -> bool {
+        self.sequence == offer.event_sequence && self.device == offer.source_device
+    }
+}
 pub struct Engine {
+    pub preparing: Option<Preparation>,
     pub device_id: String,
     pub text_only: bool,
     clock: u64,
@@ -148,6 +161,7 @@ impl Engine {
             device_id,
             text_only: false,
             clock: 0,
+            preparing: None,
             clock_path: None,
             watermark: None,
             current: None,
@@ -190,6 +204,25 @@ impl Engine {
         }
         Ok(())
     }
+    pub fn next_sequence(&self) -> u64 {
+        self.clock.saturating_add(1)
+    }
+
+    pub fn prepare(&mut self, device: String, sequence: u64, kind: ClipboardKind) -> Result<bool> {
+        if sequence <= self.clock || (self.text_only && kind != ClipboardKind::Text) {
+            return Ok(false);
+        }
+        self.check_peer_clock(sequence)?;
+        self.clock = sequence;
+        self.clear_clipboard();
+        self.preparing = Some(Preparation {
+            device,
+            sequence,
+            kind,
+            started: std::time::Instant::now(),
+        });
+        Ok(true)
+    }
     fn save_clock(&self) -> Result<()> {
         if let Some(path) = &self.clock_path {
             let temporary = path.with_extension("new");
@@ -204,11 +237,13 @@ impl Engine {
         Ok(())
     }
     pub fn withdraw(&mut self) {
+        self.preparing = None;
         self.current = None;
         self.batches.clear();
     }
     /// Clipboard replacement is not explicit transfer revocation.
     pub fn clear_clipboard(&mut self) {
+        self.preparing = None;
         self.current = None;
         self.expire();
     }
@@ -404,6 +439,7 @@ impl Engine {
             offer.offer_id.clone(),
         ));
         self.save_clock()?;
+        self.preparing = None;
         self.current = Some(offer.clone());
         self.expire();
         self.changes
@@ -456,6 +492,11 @@ impl Engine {
             *rtf = None;
         }
         self.check_peer_clock(offer.event_sequence)?;
+        if let Some(p) = &self.preparing
+            && (offer.event_sequence, &offer.source_device) < (p.sequence, &p.device)
+        {
+            return Ok(false);
+        }
         self.clock = self.clock.max(offer.event_sequence);
         if self.watermark.as_ref().is_some_and(|(seq, device, id)| {
             (*seq, device.as_str(), id.as_str()) >= offer.order_key()
@@ -469,12 +510,20 @@ impl Engine {
             offer.offer_id.clone(),
         ));
         self.save_clock()?;
+        self.preparing = None;
         self.current = Some(offer);
         self.expire();
         self.accepted += 1;
         Ok(true)
     }
     pub fn expire(&mut self) {
+        if self
+            .preparing
+            .as_ref()
+            .is_some_and(|p| p.started.elapsed() >= std::time::Duration::from_secs(60))
+        {
+            self.preparing = None;
+        }
         if self
             .current
             .as_ref()

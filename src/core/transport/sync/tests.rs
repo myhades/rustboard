@@ -618,3 +618,54 @@ fn conflicting_connection_keeps_responsive_peer_and_replaces_unresponsive_peer()
     sa.join().unwrap();
     sb.join().unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn preparation_cancel_and_newer_local_copy_win_over_late_data() {
+    let (a, b, pa, pb, la, lb) = pair();
+    let server = a.serve(la, |_| false).unwrap();
+    drop(lb);
+    b.start_sync();
+    wait(|| {
+        a.peer_status(pb.address)["status"] == "connected"
+            && b.peer_status(pa.address)["status"] == "connected"
+    });
+    let announce = |event_sequence| {
+        a.announce(Message::Preparing {
+            event_sequence,
+            kind: ClipboardKind::Text,
+        });
+        wait(|| {
+            b.engine
+                .lock()
+                .unwrap()
+                .preparing
+                .as_ref()
+                .is_some_and(|p| p.sequence == event_sequence)
+        });
+    };
+    announce(1);
+    a.announce(Message::CancelPreparation { event_sequence: 1 });
+    wait(|| b.engine.lock().unwrap().preparing.is_none());
+    a.engine.lock().unwrap().observe_clock(1).unwrap();
+    announce(2);
+    let local = b
+        .engine
+        .lock()
+        .unwrap()
+        .local(Content::text("new"), Default::default())
+        .unwrap();
+    let mut delayed = engine::Engine::new(pa.device());
+    delayed.observe_clock(1).unwrap();
+    let late = delayed
+        .local(Content::text("late"), Default::default())
+        .unwrap();
+    b.accept(late, pa).unwrap();
+    assert_eq!(
+        b.engine.lock().unwrap().current.as_ref().unwrap().offer_id,
+        local.offer_id
+    );
+    a.shutdown();
+    b.shutdown();
+    server.join().unwrap();
+}

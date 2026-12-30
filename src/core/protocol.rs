@@ -221,9 +221,24 @@ impl Offer {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardKind {
+    Text,
+    Image,
+    Files,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Message {
+    Preparing {
+        event_sequence: u64,
+        kind: ClipboardKind,
+    },
+    CancelPreparation {
+        event_sequence: u64,
+    },
     Recycle {
         offer_id: String,
     },

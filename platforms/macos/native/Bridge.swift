@@ -23,6 +23,17 @@ private var owned = -1
 private let uiKitImage = NSPasteboard.PasteboardType("com.apple.uikit.image")
 private let imageTypes: [NSPasteboard.PasteboardType] = [.png, .init("public.jpeg"), .tiff, uiKitImage]
 
+@_cdecl("rb_remote_kind") public func rbRemoteKind(_ sequence: Int64) -> Int32 {
+    let board = NSPasteboard.general
+    guard sequence != observed, sequence != owned, let types = board.types,
+          types.contains(where: { $0.rawValue.contains("remote-clipboard") }),
+          board.changeCount == sequence else { return 0 }
+    if types.contains(.fileURL) { return 3 }
+    if types.contains(.html) || types.contains(.rtf) { return 1 }
+    if imageTypes.contains(where: types.contains) { return 2 }
+    return types.contains(.string) ? 1 : 0
+}
+
 @_cdecl("rb_capture") public func rbCapture() -> UnsafeMutablePointer<CChar>? {
     let board = NSPasteboard.general
     let sequence = board.changeCount

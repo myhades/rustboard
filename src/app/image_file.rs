@@ -117,28 +117,44 @@ impl Download {
         &mut self,
         node: &Arc<crate::core::transport::Node>,
     ) -> Result<Option<Publication>> {
-        if self
-            .task
-            .as_ref()
-            .is_some_and(|(_, _, task)| task.is_finished())
+        self.poll_matching(node, None)
+    }
+
+    pub(crate) fn poll_matching(
+        &mut self,
+        node: &Arc<crate::core::transport::Node>,
+        waiting: Option<&crate::core::engine::Preparation>,
+    ) -> Result<Option<Publication>> {
+        if let Some((offer, _, task)) = &self.task
+            && task.is_finished()
         {
-            let (offer, peer, task) = self.task.take().unwrap();
-            let bytes = task
-                .join()
-                .map_err(|_| anyhow::anyhow!("image download stopped"))?;
-            if node
+            let current = node
                 .engine
                 .lock()
                 .unwrap()
                 .current
                 .as_ref()
-                .map(|o| &o.offer_id)
-                == Some(&offer.offer_id)
-            {
+                .is_some_and(|o| o.offer_id == offer.offer_id);
+            if current && waiting.is_some_and(|p| !p.matches(offer)) {
+                return Ok(None);
+            }
+            let (offer, peer, task) = self.task.take().unwrap();
+            let bytes = task
+                .join()
+                .map_err(|_| anyhow::anyhow!("image download stopped"))?;
+            if current {
                 return Ok(Some((offer, peer, Some(bytes?))));
             }
         }
         let mut incoming = node.incoming.lock().unwrap();
+        // An older OLE request must not consume a newer clipboard event.
+        if let Some(p) = waiting
+            && incoming
+                .as_ref()
+                .is_some_and(|(offer, _)| !p.matches(offer))
+        {
+            return Ok(None);
+        }
         if incoming
             .as_ref()
             .is_some_and(|(o, _)| matches!(o.content, Content::Image { .. }))

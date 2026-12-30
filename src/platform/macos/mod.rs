@@ -17,6 +17,7 @@ unsafe extern "C" {
     fn rb_adopt_files(sequence: i64, count: i64) -> i32;
     fn rb_clear_owned();
     fn rb_pump();
+    fn rb_remote_kind(sequence: i64) -> i32;
     fn rb_capture() -> *mut libc::c_char;
     fn rb_capture_image_file(stem: *const libc::c_char) -> i32;
     fn rb_publish_image(bytes: *const u8, length: usize, jpeg: i32) -> i32;
@@ -224,14 +225,69 @@ pub fn run() -> Result<()> {
         unsafe {
             rb_pump();
         }
+        use crate::core::{ClipboardKind, Message};
+        let change = unsafe { rb_change_count() };
+        let kind = match unsafe { rb_remote_kind(change) } {
+            1 => Some(ClipboardKind::Text),
+            2 => Some(ClipboardKind::Image),
+            3 => Some(ClipboardKind::Files),
+            _ => None,
+        };
+        let preparing = kind.and_then(|kind| {
+            let engine = node.engine.lock().unwrap();
+            if engine.text_only && kind != ClipboardKind::Text {
+                return None;
+            }
+            let event_sequence = engine.next_sequence();
+            drop(engine);
+            node.announce(Message::Preparing {
+                event_sequence,
+                kind,
+            });
+            Some(event_sequence)
+        });
+        let cancel = |event_sequence| -> Result<()> {
+            node.engine.lock().unwrap().observe_clock(event_sequence)?;
+            node.announce(Message::CancelPreparation { event_sequence });
+            Ok(())
+        };
+        if unsafe { rb_change_count() } != change {
+            if let Some(event_sequence) = preparing {
+                cancel(event_sequence)?;
+            }
+            continue;
+        }
         let raw = unsafe { rb_capture() };
+        let mut published = false;
         if !raw.is_null() {
             let bytes = unsafe { CStr::from_ptr(raw).to_bytes().to_vec() };
             unsafe {
                 libc::free(raw.cast());
             }
             let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let image = if value["kind"] == "image" && !node.engine.lock().unwrap().text_only {
+                let stem = images.join(format!("clipboard-{}", crate::core::engine::new_id()));
+                let cpath = CString::new(stem.as_os_str().as_encoded_bytes())?;
+                match unsafe { rb_capture_image_file(cpath.as_ptr()) } {
+                    1 => Some(stem.with_extension("png")),
+                    2 => Some(stem.with_extension("jpg")),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let mut engine = node.engine.lock().unwrap();
+            if let Some(event_sequence) = preparing
+                && (engine.next_sequence() != event_sequence
+                    || unsafe { rb_change_count() } != change)
+            {
+                drop(engine);
+                if let Some(path) = image {
+                    let _ = std::fs::remove_file(path);
+                }
+                cancel(event_sequence)?;
+                continue;
+            }
             let result = match value["kind"].as_str() {
                 Some("text") => engine.local(
                     Content::Text {
@@ -241,28 +297,23 @@ pub fn run() -> Result<()> {
                     },
                     Default::default(),
                 ),
-                Some("image") => {
-                    if engine.text_only {
-                        engine.clear_clipboard();
-                        continue;
-                    }
-                    let stem = images.join(format!("clipboard-{}", crate::core::engine::new_id()));
-                    let cpath = CString::new(stem.as_os_str().as_encoded_bytes())?;
-                    match unsafe { rb_capture_image_file(cpath.as_ptr()) } {
-                        1 => crate::app::image_file::offer(&mut engine, stem.with_extension("png")),
-                        2 => crate::app::image_file::offer(&mut engine, stem.with_extension("jpg")),
-                        _ => Err(anyhow::anyhow!("image file capture failed")),
-                    }
-                }
+                Some("image") => image
+                    .ok_or_else(|| anyhow::anyhow!("image capture failed"))
+                    .and_then(|path| crate::app::image_file::offer(&mut engine, path)),
                 Some("files") => {
                     let paths: Vec<PathBuf> = serde_json::from_value(value["paths"].clone())?;
                     local_files::offer(&mut engine, paths, &snapshots)
                 }
                 _ => {
                     engine.clear_clipboard();
+                    drop(engine);
+                    if let Some(event_sequence) = preparing {
+                        cancel(event_sequence)?;
+                    }
                     continue;
                 }
             };
+            published = result.is_ok();
             if result.is_err() {
                 engine.clear_clipboard();
                 log::warn!(target: "clipboard", "clipboard capture rejected");
@@ -273,6 +324,9 @@ pub fn run() -> Result<()> {
                     log::debug!(target: "clipboard", "local offer published content_bytes_read=0");
                 }
             }
+        }
+        if !published && let Some(event_sequence) = preparing {
+            cancel(event_sequence)?;
         }
         node.engine.lock().unwrap().expire();
         let current_id = node

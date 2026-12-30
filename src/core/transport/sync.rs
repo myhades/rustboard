@@ -97,6 +97,15 @@ impl Read for ControlReader<'_> {
 }
 
 impl Node {
+    #[cfg(any(target_os = "macos", all(test, windows)))]
+    pub fn announce(&self, message: Message) {
+        for state in self.peer_connections.lock().unwrap().values() {
+            if let Some(control) = &state.connection {
+                let _ = control.queue(message.clone());
+            }
+        }
+    }
+
     pub fn start_sync(self: &Arc<Self>) {
         let peers = self.peers.lock().unwrap().clone();
         for peer in peers {
@@ -228,6 +237,27 @@ impl Node {
                 let message = read_frame(&mut reader)?;
                 ensure!(self.trusted(&peer.fingerprint), "peer revoked");
                 match message {
+                    Message::Preparing {
+                        event_sequence,
+                        kind,
+                    } => {
+                        if cfg!(windows) {
+                            let mut engine = self.engine.lock().unwrap();
+                            if engine.prepare(peer.device(), event_sequence, kind)? {
+                                drop(engine);
+                                #[cfg(windows)]
+                                crate::platform::windows::clipboard::notify_preparation();
+                            }
+                        }
+                    }
+                    Message::CancelPreparation { event_sequence } => {
+                        let mut engine = self.engine.lock().unwrap();
+                        if engine.preparing.as_ref().is_some_and(|p| {
+                            p.sequence == event_sequence && p.device == peer.device()
+                        }) {
+                            engine.preparing = None;
+                        }
+                    }
                     Message::Offer { offer } => {
                         if self.engine.lock().unwrap().text_only
                             && !matches!(offer.content, Content::Text { .. })

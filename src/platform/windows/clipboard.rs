@@ -18,7 +18,7 @@ use windows::{
 struct State {
     node: Option<Arc<crate::core::transport::Node>>,
     remote_object: Option<windows::Win32::System::Com::IDataObject>,
-    remote_offer: Option<String>,
+    deferred: Option<Rc<Deferred>>,
     last_sequence: u32,
     self_sequence: u32,
     pending: bool,
@@ -27,24 +27,41 @@ struct State {
 }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 
-pub struct WindowsBackend;
-impl WindowsBackend {
-    fn publish_files(
-        &mut self,
-        files: Vec<PresentedFile>,
-        node: Arc<crate::core::transport::Node>,
-        offer: &crate::core::Offer,
-    ) -> anyhow::Result<()> {
-        let object = virtual_files::create(files, Some((node, offer.offer_id.clone())), offer.cut)?;
+mod deferred;
+use deferred::{Deferred, Presentation};
+use std::rc::Rc;
+use windows::Win32::System::Com::IDataObject;
+
+static WINDOW: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+pub(crate) fn notify_preparation() {
+    let window = HWND(WINDOW.load(Ordering::Acquire));
+    if !window.is_invalid() {
         unsafe {
-            OleSetClipboard(&object)?;
+            let _ = PostMessageW(Some(window), WM_APP, WPARAM(0), LPARAM(0));
         }
-        STATE.with_borrow_mut(|s| {
-            s.self_sequence = unsafe { GetClipboardSequenceNumber() };
-            s.remote_object = Some(object);
-        });
-        Ok(())
     }
+}
+// windows-rs maps both S_OK and S_FALSE to Ok(()). Only S_OK means we still own it.
+fn owns_clipboard(object: &IDataObject) -> bool {
+    use windows::core::Interface;
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn OleIsCurrentClipboard(object: *mut std::ffi::c_void) -> windows::core::HRESULT;
+    }
+    unsafe { OleIsCurrentClipboard(object.as_raw()) == S_OK }
+}
+
+fn publish_object(object: IDataObject, pending: Option<Rc<Deferred>>) -> anyhow::Result<()> {
+    unsafe {
+        OleSetClipboard(&object)?;
+    }
+    STATE.with_borrow_mut(|s| {
+        s.self_sequence = unsafe { GetClipboardSequenceNumber() };
+        s.remote_object = Some(object);
+        s.deferred = pending;
+    });
+    Ok(())
 }
 
 struct ClipboardGuard;
@@ -65,14 +82,14 @@ impl Drop for ClipboardGuard {
 }
 
 pub fn set_text(window: HWND, text: &str) -> anyhow::Result<()> {
-    set_rich_text(window, text, None, None)
+    set_formats(window, &text_formats(text, None, None)?)
 }
-fn set_formats(window: HWND, formats: Vec<(u32, Vec<u8>)>) -> anyhow::Result<()> {
+fn set_formats(window: HWND, formats: &[(u32, Vec<u8>)]) -> anyhow::Result<()> {
     // Allocate before replacing the clipboard, so allocation failure preserves its contents.
     let mut blocks = Vec::new();
     for (format, bytes) in formats {
-        match virtual_files::global_bytes(&bytes) {
-            Ok(memory) => blocks.push((format, memory)),
+        match virtual_files::global_bytes(bytes) {
+            Ok(memory) => blocks.push((*format, memory)),
             Err(error) => {
                 for (_, memory) in blocks {
                     unsafe {
@@ -85,6 +102,11 @@ fn set_formats(window: HWND, formats: Vec<(u32, Vec<u8>)>) -> anyhow::Result<()>
     }
     let result = (|| -> anyhow::Result<()> {
         let _guard = ClipboardGuard::open(window)?;
+        if let Some(object) =
+            STATE.with_borrow(|s| s.deferred.as_ref().and(s.remote_object.clone()))
+        {
+            anyhow::ensure!(owns_clipboard(&object), "clipboard replaced");
+        }
         unsafe {
             EmptyClipboard()?;
             for (format, memory) in &mut blocks {
@@ -105,17 +127,16 @@ fn set_formats(window: HWND, formats: Vec<(u32, Vec<u8>)>) -> anyhow::Result<()>
         STATE.with_borrow_mut(|s| {
             s.self_sequence = unsafe { GetClipboardSequenceNumber() };
             s.remote_object = None;
-            s.remote_offer = None;
+            s.deferred = None;
         });
     }
     result
 }
-fn set_rich_text(
-    window: HWND,
+fn text_formats(
     text: &str,
     html: Option<&str>,
     rtf: Option<&str>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<(u32, Vec<u8>)>> {
     use base64::Engine;
     let mut formats = vec![(
         13,
@@ -138,10 +159,10 @@ fn set_rich_text(
             bytes,
         ));
     }
-    set_formats(window, formats)
+    Ok(formats)
 }
-fn set_image(window: HWND, mime: &str, bytes: &[u8]) -> anyhow::Result<()> {
-    let dib = super::image_file::dib(bytes);
+fn image_formats(mime: &str, bytes: Vec<u8>) -> Vec<(u32, Vec<u8>)> {
+    let dib = super::image_file::dib(&bytes);
     let format = unsafe {
         RegisterClipboardFormatW(if mime == "image/png" {
             w!("PNG")
@@ -149,11 +170,11 @@ fn set_image(window: HWND, mime: &str, bytes: &[u8]) -> anyhow::Result<()> {
             w!("JFIF")
         })
     };
-    let mut formats = vec![(format, bytes.to_vec())];
+    let mut formats = vec![(format, bytes)];
     if let Ok(dib) = dib {
         formats.push((17, dib));
     }
-    set_formats(window, formats)
+    formats
 }
 fn read_bytes(format: u32, limit: usize) -> anyhow::Result<Option<Vec<u8>>> {
     unsafe {
@@ -264,13 +285,18 @@ fn update(window: HWND) {
     if skip {
         return;
     }
+    let object = STATE.with_borrow(|s| s.remote_object.clone());
+    if object.is_some_and(|o| owns_clipboard(&o)) {
+        STATE.with_borrow_mut(|s| s.last_sequence = sequence);
+        return;
+    }
     match capture(window) {
         Ok(content) => {
             STATE.with_borrow_mut(|s| {
                 s.last_sequence = sequence;
                 s.pending = false;
                 s.remote_object = None;
-                s.remote_offer = None;
+                s.deferred = None;
             });
             match content {
                 Captured::Text(content) => {
@@ -352,7 +378,7 @@ unsafe extern "system" fn procedure(
                 }
             }
             WM_CLIPBOARDUPDATE => update(window),
-            WM_TIMER => {
+            WM_TIMER | WM_APP => {
                 tick(window);
                 if STATE.with_borrow(|s| s.pending) {
                     update(window);
@@ -439,6 +465,7 @@ pub fn run() -> anyhow::Result<()> {
     };
     unsafe {
         AddClipboardFormatListener(window)?;
+        WINDOW.store(window.0, Ordering::Release);
         SetTimer(Some(window), 1, 500, None);
     }
     log::info!(target: "agent", "started");
@@ -454,6 +481,7 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
     unsafe {
+        WINDOW.store(std::ptr::null_mut(), Ordering::Release);
         let _ = RemoveClipboardFormatListener(window);
     }
     node.shutdown();
@@ -474,81 +502,142 @@ fn tick(window: HWND) {
         }
         return;
     }
-    let expired = {
+    if let Some(object) = STATE.with_borrow(|s| s.deferred.as_ref().and(s.remote_object.clone()))
+        && !owns_clipboard(&object)
+    {
+        update(window);
+        return;
+    }
+    let (preparing, expired) = {
         let mut e = node.engine.lock().unwrap();
         e.expire();
-        e.current.is_none()
+        (e.preparing.clone(), e.current.is_none())
     };
+    if let Some(preparation) = preparing {
+        if !STATE.with_borrow(|s| {
+            s.deferred.as_ref().is_some_and(|d| {
+                d.preparation.sequence == preparation.sequence
+                    && d.preparation.device == preparation.device
+            })
+        }) {
+            let d = Rc::new(Deferred::new(preparation));
+            if publish_object(deferred::object(d.clone()), Some(d)).is_err() {
+                log::warn!(target:"clipboard","delayed publication failed");
+            }
+        }
+        return;
+    }
     if expired {
-        STATE.with_borrow_mut(|s| {
-            if let Some(object) = s.remote_object.take() {
-                unsafe {
-                    if OleIsCurrentClipboard(&object).is_ok() {
-                        let _ = OleSetClipboard(None);
-                    }
+        let current = STATE.with_borrow_mut(|s| {
+            s.deferred = None;
+            s.remote_object.take()
+        });
+        if let Some(object) = current {
+            unsafe {
+                if owns_clipboard(&object) {
+                    let _ = OleSetClipboard(None);
                 }
             }
-            s.remote_offer = None;
-        });
-    }
-    let incoming = STATE.with_borrow_mut(|s| s.download.poll(&node));
-    let incoming = match incoming {
-        Ok(value) => value,
-        Err(error) => {
-            log::warn!(target: "clipboard", "image download failed: {error}");
-            return;
         }
-    };
-    if let Some((offer, peer, image_bytes)) = incoming {
-        let current = node
+        return;
+    }
+    if let Err(error) = receive(&node, Some(window)) {
+        log::warn!(target:"clipboard","clipboard publication failed: {error}");
+    }
+}
+
+fn receive(node: &Arc<crate::core::transport::Node>, window: Option<HWND>) -> anyhow::Result<()> {
+    let deferred = STATE.with_borrow(|s| s.deferred.clone());
+
+    if let Some(d) = &deferred {
+        let matches = node
             .engine
             .lock()
             .unwrap()
             .current
             .as_ref()
-            .map(|o| o.offer_id.clone());
-        if current.as_deref() != Some(&offer.offer_id) {
-            return;
+            .is_some_and(|o| d.preparation.matches(o));
+        if !matches && window.is_none() {
+            return Ok(());
         }
-        let result = (|| -> anyhow::Result<()> {
-            let mut backend = WindowsBackend;
-            match &offer.content {
-                crate::core::Content::Text { text, html, rtf } => {
-                    set_rich_text(window, text, html.as_deref(), rtf.as_deref())?
-                }
-                crate::core::Content::Image { image } => {
-                    set_image(window, &image.media_type, image_bytes.as_deref().unwrap())?
-                }
-                crate::core::Content::Files { files } => {
-                    anyhow::ensure!(
-                        files.iter().all(|f| f.size.is_some()),
-                        "unknown file sizes unsupported by Windows presentation"
-                    );
-                    let sources = crate::core::transport::RemoteSource::batch(
-                        node.clone(),
-                        peer.clone(),
-                        offer.clone(),
-                    );
-                    let files = files
-                        .iter()
-                        .zip(sources)
-                        .map(|(file, source)| PresentedFile {
-                            directory: file.directory,
-                            modified_ms: file.modified_ms,
-                            name: file.relative_path.clone(),
-                            source,
-                        })
-                        .collect();
-                    backend.publish_files(files, node.clone(), &offer)?;
-                    STATE.with_borrow_mut(|s| {
-                        s.remote_offer = Some(offer.offer_id.clone());
-                    });
-                }
+        if matches && let Some(data) = d.ready.get() {
+            if let Some(window) = window {
+                publish_ready(window, data)?;
             }
-            Ok(())
-        })();
-        if result.is_err() {
-            log::warn!(target: "clipboard", "clipboard publication failed");
+            return Ok(());
         }
+    }
+    let incoming = STATE.with_borrow_mut(|s| match (&deferred, window) {
+        (Some(d), None) => s.download.poll_matching(node, Some(&d.preparation)),
+        (None, None) => Ok(None),
+        (_, Some(_)) => s.download.poll(node),
+    })?;
+    let Some((offer, peer, image_bytes)) = incoming else {
+        return Ok(());
+    };
+    if node
+        .engine
+        .lock()
+        .unwrap()
+        .current
+        .as_ref()
+        .map(|o| &o.offer_id)
+        != Some(&offer.offer_id)
+    {
+        return Ok(());
+    }
+    let data = match &offer.content {
+        crate::core::Content::Text { text, html, rtf } => {
+            Presentation::Formats(text_formats(text, html.as_deref(), rtf.as_deref())?)
+        }
+        crate::core::Content::Image { image } => {
+            Presentation::Formats(image_formats(&image.media_type, image_bytes.unwrap()))
+        }
+        crate::core::Content::Files { files } => {
+            anyhow::ensure!(
+                files.iter().all(|f| f.size.is_some()),
+                "unknown file sizes unsupported by Windows presentation"
+            );
+            let sources = crate::core::transport::RemoteSource::batch(
+                node.clone(),
+                peer.clone(),
+                offer.clone(),
+            );
+            let files = files
+                .iter()
+                .zip(sources)
+                .map(|(file, source)| PresentedFile {
+                    directory: file.directory,
+                    modified_ms: file.modified_ms,
+                    name: file.relative_path.clone(),
+                    source,
+                })
+                .collect();
+
+            Presentation::Files(virtual_files::create(
+                files,
+                Some((node.clone(), offer.offer_id.clone())),
+                offer.cut,
+            )?)
+        }
+    };
+    if let Some(d) = deferred
+        && d.preparation.matches(&offer)
+    {
+        let _ = d.ready.set(data);
+        if let Some(window) = window {
+            return publish_ready(window, d.ready.get().unwrap());
+        }
+        return Ok(());
+    }
+    if let Some(window) = window {
+        publish_ready(window, &data)?;
+    }
+    Ok(())
+}
+fn publish_ready(window: HWND, data: &Presentation) -> anyhow::Result<()> {
+    match data {
+        Presentation::Formats(formats) => set_formats(window, formats),
+        Presentation::Files(object) => publish_object(object.clone(), None),
     }
 }

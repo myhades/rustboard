@@ -20,6 +20,9 @@ private var owned = -1
 @_cdecl("rb_pump") public func rbPump() {
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
 }
+private let uiKitImage = NSPasteboard.PasteboardType("com.apple.uikit.image")
+private let imageTypes: [NSPasteboard.PasteboardType] = [.png, .init("public.jpeg"), .tiff, uiKitImage]
+
 @_cdecl("rb_capture") public func rbCapture() -> UnsafeMutablePointer<CChar>? {
     let board = NSPasteboard.general
     let sequence = board.changeCount
@@ -31,7 +34,7 @@ private var owned = -1
     if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
         if urls.count <= 10000 { value = ["kind": "files", "paths": urls.map(\.path)] }
     } else if !(board.types?.contains(.html) ?? false), !(board.types?.contains(.rtf) ?? false),
-              board.types?.contains(.png) == true || board.types?.contains(.tiff) == true || board.types?.contains(.init("public.jpeg")) == true {
+              let types = board.types, imageTypes.contains(where: types.contains) {
         value = ["kind": "image"]
     } else if board.types?.contains(.string) == true || board.types?.contains(.html) == true || board.types?.contains(.rtf) == true {
         let text = board.string(forType: .string) ?? ""
@@ -88,13 +91,30 @@ private var owned = -1
 }
 
 // Keep PNG/JPEG bytes; only TIFF needs a system-codec conversion for other platforms.
+// Read the single encoded image without instantiating objects from the archive.
+func uiKitImageData(_ archive: Data) -> Data? {
+    guard archive.starts(with: "bplist00".utf8),
+          let plist = try? PropertyListSerialization.propertyList(from: archive, format: nil) as? [String: Any],
+          plist["$archiver"] as? String == "NSKeyedArchiver",
+          let objects = plist["$objects"] as? [Any],
+          objects.contains(where: { ($0 as? [String: Any])?["UIImageData"] != nil }) else { return nil }
+    let blobs = objects.compactMap { $0 as? Data }
+    guard blobs.count == 1, let bytes = blobs.first,
+          bytes.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) || bytes.starts(with: [255, 216, 255]) else { return nil }
+    return bytes
+}
+
 // Called on the same AppKit thread immediately after rb_capture returned image.
 @_cdecl("rb_capture_image_file") public func rbCaptureImageFile(_ stem: UnsafePointer<CChar>) -> Int32 {
     let board = NSPasteboard.general
     guard board.changeCount == observed else {return -1}
-    for (type, ext, code) in [(NSPasteboard.PasteboardType.png, "png", Int32(1)), (.init("public.jpeg"), "jpg", Int32(2)), (.tiff, "png", Int32(1))] {
+    for type in imageTypes {
         guard board.types?.contains(type) == true else {continue}
         guard var data = board.data(forType: type), !data.isEmpty, data.count <= 64 * 1024 * 1024 else {return -1}
+        if type == uiKitImage {
+            guard let bytes = uiKitImageData(data) else {return -1}
+            data = bytes
+        }
         if type == .tiff {
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -108,11 +128,12 @@ private var owned = -1
             guard CGImageDestinationFinalize(destination), output.length <= 64 * 1024 * 1024 else {return -1}
             data = output as Data
         }
-        let url = URL(fileURLWithPath: String(cString: stem) + "." + ext)
+        let jpeg = data.starts(with: [255, 216, 255])
+        let url = URL(fileURLWithPath: String(cString: stem) + (jpeg ? ".jpg" : ".png"))
         do {
             try data.write(to: url, options: .withoutOverwriting)
             guard board.changeCount == observed else {try? FileManager.default.removeItem(at: url); return -1}
-            return code
+            return jpeg ? 2 : 1
         } catch {return -1}
     }
     return -1

@@ -75,12 +75,17 @@ try:
     report["fresh_install_no_initialization"] = True
     # Preserve opaque user data; installation must not parse or rewrite it.
     config.parent.mkdir(parents=True)
-    config.write_text('{"installation-test":"preserve exactly"}\n')
+    config.write_text('{"identity":{"cert":"test"},"peers":[{"address":"127.0.0.1:45452"}]}\n')
+    clock = config.with_name("clock.json")
+    clock.write_text('{"clock":37}\n')
     original = config.read_bytes()
     installed.joinpath("rustboardd").write_bytes(b"replace this stale binary")
     write_cask(2)
     run("upgrade", "--cask", name)
     assert config.read_bytes() == original
+    assert clock.read_bytes() == b'{"clock":37}\n'
+    assert link.resolve() == installed / "rustboard"
+    subprocess.run([str(link), "version"], env=env, check=True)
     assert installed.joinpath("rustboardd").read_bytes()[:4] == b"\x7fELF"
     assert not home.joinpath(".config/systemd/user/rustboard.service").exists()
     assert not home.joinpath(".config/autostart/rustboard.desktop").exists()

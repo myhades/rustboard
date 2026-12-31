@@ -39,6 +39,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ${{ matrix.os }}
+      - name: Clear package outputs restored with the Rust cache
+        run: git clean -fdx -- target/release-assets target/manifests target/macos
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'

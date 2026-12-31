@@ -528,17 +528,17 @@ fn tick(window: HWND) {
         return;
     }
     if expired {
-        let current = STATE.with_borrow_mut(|s| {
-            s.deferred = None;
-            s.remote_object.take()
-        });
-        if let Some(object) = current {
-            unsafe {
-                if owns_clipboard(&object) {
-                    let _ = OleSetClipboard(None);
-                }
-            }
+        if let Some(object) = STATE.with_borrow(|s| s.remote_object.clone())
+            && owns_clipboard(&object)
+            && unsafe { OleSetClipboard(None) }.is_err()
+        {
+            // The pasting application may still have the clipboard open. Retry next tick.
+            return;
         }
+        STATE.with_borrow_mut(|s| {
+            s.deferred = None;
+            s.remote_object = None;
+        });
         return;
     }
     if let Err(error) = receive(&node, Some(window)) {

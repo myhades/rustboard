@@ -665,7 +665,9 @@ fn preparation_cancel_and_newer_local_copy_win_over_late_data() {
         b.engine.lock().unwrap().current.as_ref().unwrap().offer_id,
         local.offer_id
     );
+    announce(local.event_sequence + 1);
     a.shutdown();
+    wait(|| b.engine.lock().unwrap().preparing.is_none());
     b.shutdown();
     server.join().unwrap();
 }

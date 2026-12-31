@@ -320,6 +320,17 @@ impl Node {
             return;
         }
         state.connection = None;
+        #[cfg(windows)]
+        {
+            let mut engine = self.engine.lock().unwrap();
+            if engine
+                .preparing
+                .as_ref()
+                .is_some_and(|p| p.device == peer.device())
+            {
+                engine.preparing = None;
+            }
+        }
         state.retry_at = Some(Instant::now() + Duration::from_secs(1));
         state.error = error.and_then(sync_error);
         let _ = state.wake.try_send(());

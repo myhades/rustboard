@@ -128,10 +128,8 @@ impl Download {
         if let Some((offer, _, task)) = &self.task
             && task.is_finished()
         {
-            let current = node
-                .engine
-                .lock()
-                .unwrap()
+            let mut engine = node.engine.lock().unwrap();
+            let current = engine
                 .current
                 .as_ref()
                 .is_some_and(|o| o.offer_id == offer.offer_id);
@@ -141,8 +139,12 @@ impl Download {
             let (offer, peer, task) = self.task.take().unwrap();
             let bytes = task
                 .join()
-                .map_err(|_| anyhow::anyhow!("image download stopped"))?;
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("image download stopped")));
             if current {
+                // A failed offer cannot fulfill a pending paste. Retire only that offer.
+                if bytes.is_err() {
+                    engine.clear_clipboard();
+                }
                 return Ok(Some((offer, peer, Some(bytes?))));
             }
         }
@@ -215,6 +217,7 @@ mod tests {
         struct Source {
             started: AtomicBool,
             release: AtomicBool,
+            fail: bool,
         }
         impl ReadAt for Source {
             fn len(&self) -> u64 {
@@ -227,6 +230,7 @@ mod tests {
                     ensure!(Instant::now() < deadline, "test timed out");
                     std::thread::sleep(Duration::from_millis(1));
                 }
+                ensure!(!self.fail, "source unavailable");
                 let length = buffer.len().min((self.len() - offset) as usize);
                 buffer[..length].fill(42);
                 Ok(length)
@@ -246,10 +250,11 @@ mod tests {
         b.peers.lock().unwrap().push(peer.clone());
         let server = a.serve(listener, |_| false).unwrap();
         let mut download = Download::default();
-        for replaced in [false, true] {
+        for (fail, replaced) in [(true, false), (false, false), (true, true), (false, true)] {
             let source = Arc::new(Source {
                 started: AtomicBool::new(false),
                 release: AtomicBool::new(false),
+                fail,
             });
             let id = new_id();
             a.engine
@@ -289,11 +294,23 @@ mod tests {
             let mut result = None;
             while download.task.is_some() {
                 assert!(Instant::now() < deadline);
-                result = download.poll(&b).unwrap().or(result);
+                match download.poll(&b) {
+                    Err(_) if fail && !replaced => {
+                        assert!(b.engine.lock().unwrap().current.is_none());
+                        break;
+                    }
+                    publication => result = publication.unwrap().or(result),
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
             if replaced {
                 assert!(result.is_none());
+                assert_eq!(
+                    b.engine.lock().unwrap().current.as_ref().unwrap().content,
+                    Content::text("new text")
+                );
+            } else if fail {
+                assert!(b.engine.lock().unwrap().current.is_none());
             } else {
                 assert_eq!(result.unwrap().2.unwrap(), vec![42; 131072]);
             }

@@ -39,7 +39,7 @@ def release_notes(previous, tag):
     return "\n".join(lines) + "\n"
 
 
-def prepare(tag, notes_path):
+def prepare(tag, notes_path, notice):
     version = tag.removeprefix("v")
     if tag != f"v{version}" or not VERSION.fullmatch(version):
         raise SystemExit("Expected a version in X.Y.Z format")
@@ -57,6 +57,8 @@ def prepare(tag, notes_path):
     if version_key(version) <= version_key(previous[1:]) or version_key(version) < version_key(current):
         raise SystemExit(f"Version must be newer than {previous} and at least {current}")
     notes = release_notes(previous, tag)
+    if notice.strip():
+        notes = notice.strip() + "\n\n" + notes
     old = f'name = "{package["name"]}"\nversion = "{current}"'
     new = f'name = "{package["name"]}"\nversion = "{version}"'
     files = {path: path.read_text(encoding="utf-8") for path in (manifest, lock)}
@@ -73,5 +75,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("tag")
     parser.add_argument("--notes", type=Path)
+    parser.add_argument("--notice", default="")
     args = parser.parse_args()
-    prepare(args.tag, args.notes)
+    prepare(args.tag, args.notes, args.notice)

@@ -92,5 +92,25 @@ class ReleaseManifests(unittest.TestCase):
                 path.write_bytes(original)
 
 
+class ReleaseNotes(unittest.TestCase):
+    def test_optional_notice_preserves_commit_subjects(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            git = ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                   "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+            for args in [("init", "-q"), ("commit", "--allow-empty", "-qm", "base"),
+                         ("tag", "v0.2.1"), ("commit", "--allow-empty", "-qm", "fix(net): preserve Case")]:
+                subprocess.run([*git, *args], cwd=path, check=True)
+            expected = ("## Fixes\n\n- fix(net): preserve Case\n\n**Full Changelog**: "
+                        "https://github.com/myhades/rustboard/compare/v0.2.1...v0.3.0\n")
+            for notice in ["", "  ", "**Update all peers.**\n\nKeep `config.json` & $HOME."]:
+                for file in ("Cargo.toml", "Cargo.lock"):
+                    (path / file).write_text('[package]\nname = "rustboard"\nversion = "0.2.1"\n')
+                subprocess.run([sys.executable, str(root / "scripts/prepare-release.py"), "v0.3.0",
+                                "--notes", "notes.md", "--notice", notice], cwd=path, check=True)
+                prefix = notice + "\n\n" if notice.strip() else ""
+                self.assertEqual((path / "notes.md").read_text(), prefix + expected)
+
+
 if __name__ == "__main__":
     unittest.main()

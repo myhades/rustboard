@@ -7,6 +7,10 @@ on:
         description: 'Version (X.Y.Z, without v)'
         type: string
         required: true
+      notice:
+        description: 'Optional Markdown above the changelog (e.g. compatibility notes)'
+        type: string
+        required: false
       prerelease:
         description: 'Mark as a pre-release'
         type: boolean
@@ -121,7 +125,9 @@ jobs:
           python-version: '3.13'
       - name: Generate release notes
         if: github.event_name == 'workflow_dispatch'
-        run: python scripts/prepare-release.py "$RELEASE_TAG" --notes notes.md
+        env:
+          RELEASE_NOTICE: ${{ inputs.notice }}
+        run: python scripts/prepare-release.py "$RELEASE_TAG" --notes notes.md --notice="$RELEASE_NOTICE"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: release-*

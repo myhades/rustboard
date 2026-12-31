@@ -5,8 +5,11 @@ app="$HOME/Applications/Rustboard.app"
 if [ -d "$app" ]; then
   id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")
   [ "$id" = org.rustboard.host ] || exit 1
-  if [ -n "$("$app/Contents/MacOS/Rustboard" status)" ]; then "$app/Contents/MacOS/Rustboard" remove; fi
-  pluginkit -r "$app/Contents/PlugIns/RustboardProvider.appex"
+  provider="$app/Contents/PlugIns/RustboardProvider.appex"
+  if pluginkit -m -A -D -v -i org.rustboard.provider | grep -F -- "$provider" >/dev/null; then
+    if [ -n "$("$app/Contents/MacOS/Rustboard" status)" ]; then "$app/Contents/MacOS/Rustboard" remove; fi
+    pluginkit -r "$provider"
+  fi
   rm -rf "$app"
 fi
 rm -f "$HOME/Library/LaunchAgents/org.rustboard.agent.plist"

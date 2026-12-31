@@ -34,21 +34,37 @@ try {
     if ($startup -cne $expected) {throw 'Autostart command must use a quoted native Windows path'}
     & $cli status --json
     if ($LASTEXITCODE) {throw 'Installed CLI/service not ready'}
-    $config=Join-Path $env:LOCALAPPDATA 'Rustboard/default/config.json'
-    $identity=(Get-Content $config -Raw | ConvertFrom-Json).identity | ConvertTo-Json -Depth 16 -Compress
-    & $cli stop
-    if ($LASTEXITCODE) {throw 'Stop failed'}
-    # New package version, identical test binaries: exercise Scoop's update hooks.
-    $manifest.version='999.0.0'
-    $manifest | ConvertTo-Json -Depth 16 | Set-Content $path
-    git -C $bucket -c user.name=CI -c user.email=ci@example.invalid commit -am upgrade
-    & $scoop update
-    & $scoop update rustboard
-    $installed=Get-Content (Join-Path $env:SCOOP 'apps/rustboard/current/scoop-manifest.json') -Raw | ConvertFrom-Json
-    if ($installed.version -ne '999.0.0') {throw 'Scoop did not install the new version'}
-    if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Rustboard -ErrorAction SilentlyContinue) {throw 'Update enabled a disabled service'}
-    $after=(Get-Content $config -Raw | ConvertFrom-Json).identity | ConvertTo-Json -Depth 16 -Compress
-    if ($after -cne $identity) {throw 'Update changed device identity'}
+    $settings=Get-Content $config -Raw | ConvertFrom-Json
+    $settings.peers=@(@{address='127.0.0.1:45453'; fingerprint=('ab' * 32)})
+    $settings | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+    $identity=$settings.identity | ConvertTo-Json -Depth 16 -Compress
+    $original=(Get-FileHash $config).Hash
+    $agentPath=Join-Path $env:LOCALAPPDATA 'Rustboard\bin\rustboardd.exe'
+    $old=Get-Process rustboardd | Where-Object { $_.Path -eq $agentPath }
+    if (!$old) {throw 'Agent missing before upgrade'}
+    foreach ($version in '998.0.0','999.0.0') {
+        $active=$version -eq '998.0.0'
+        if (!$active) {
+            & $cli stop
+            if ($LASTEXITCODE) {throw 'Stop failed'}
+        }
+        $manifest.version=$version
+        $manifest | ConvertTo-Json -Depth 16 | Set-Content $path
+        git -C $bucket -c user.name=CI -c user.email=ci@example.invalid commit -am upgrade
+        & $scoop update
+        & $scoop update rustboard
+        if ($LASTEXITCODE) {throw 'Scoop update failed'}
+        $installed=Get-Content (Join-Path $env:SCOOP 'apps/rustboard/current/scoop-manifest.json') -Raw | ConvertFrom-Json
+        if ($installed.version -ne $version) {throw 'Scoop did not install the new version'}
+        if ((Get-FileHash $config).Hash -ne $original) {throw 'Upgrade changed config, identity or peers'}
+        $agent=Get-Process rustboardd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $agentPath }
+        $entry=Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Rustboard -ErrorAction SilentlyContinue
+        if ($active) {
+            if (!$agent -or $agent.Id -eq $old.Id -or $entry.Rustboard -cne $expected) {throw 'Upgrade did not restart the enabled Agent'}
+            $status=& $cli status --json | ConvertFrom-Json
+            if ($LASTEXITCODE -or $status.peers[0].address -ne '127.0.0.1:45453') {throw 'Upgraded Agent did not load the saved peer'}
+        } elseif ($entry -or $agent) {throw 'Upgrade enabled a disabled service'}
+    }
     & $cli start
     if ($LASTEXITCODE) {throw 'Restart failed'}
     & $scoop uninstall rustboard

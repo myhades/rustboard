@@ -1,3 +1,5 @@
+<img src="assets/logo.png" width="96" height="96" alt="">
+
 # Rustboard
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)

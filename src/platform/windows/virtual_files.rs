@@ -291,6 +291,8 @@ pub fn format(id: u16, index: i32, medium: TYMED) -> FORMATETC {
     }
 }
 
+pub(super) const ORIGIN: &[u8] = b"rustboard-v1\0";
+
 /// Ownership of the HGLOBAL passes to the receiving STGMEDIUM/clipboard owner.
 pub fn global_bytes(bytes: &[u8]) -> Result<HGLOBAL> {
     unsafe {
@@ -413,7 +415,7 @@ impl IDataObject_Impl for VirtualFiles_Impl {
         } else if f.cfFormat == self.effect {
             (if self.cut { 2u32 } else { 1u32 }).to_le_bytes().to_vec()
         } else {
-            b"rustboard-v1\0".to_vec()
+            ORIGIN.to_vec()
         };
         Ok(STGMEDIUM {
             tymed: TYMED_HGLOBAL.0 as u32,

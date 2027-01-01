@@ -121,18 +121,24 @@ pub(super) fn object(pending: Rc<Deferred>) -> IDataObject {
 impl IDataObject_Impl for Placeholder_Impl {
     fn GetData(&self, input: *const FORMATETC) -> Result<STGMEDIUM> {
         self.QueryGetData(input).ok()?;
+        let id = unsafe { (*input).cfFormat } as u32;
+        // Explorer probes the drop effect while holding the clipboard open.
+        // Handoff files are always copies, even before the descriptors arrive.
+        if self.pending.preparation.kind == ClipboardKind::Files
+            && self.pending.ready.get().is_none()
+        {
+            if id == unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) } {
+                return medium(&1u32.to_le_bytes());
+            }
+            if id == unsafe { RegisterClipboardFormatW(w!("Rustboard.Origin.v1")) } {
+                return medium(super::virtual_files::ORIGIN);
+            }
+        }
         match self.pending.wait()? {
             Presentation::Files(object) => unsafe { object.GetData(input) },
             Presentation::Formats(formats) => {
-                let id = unsafe { (*input).cfFormat } as u32;
                 let (_, bytes) = formats.iter().find(|f| f.0 == id).ok_or(DV_E_FORMATETC)?;
-                Ok(STGMEDIUM {
-                    tymed: TYMED_HGLOBAL.0 as u32,
-                    u: STGMEDIUM_0 {
-                        hGlobal: global_bytes(bytes)?,
-                    },
-                    ..Default::default()
-                })
+                medium(bytes)
             }
         }
     }
@@ -187,6 +193,16 @@ impl IDataObject_Impl for Placeholder_Impl {
     fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
         Err(OLE_E_ADVISENOTSUPPORTED.into())
     }
+}
+
+fn medium(bytes: &[u8]) -> Result<STGMEDIUM> {
+    Ok(STGMEDIUM {
+        tymed: TYMED_HGLOBAL.0 as u32,
+        u: STGMEDIUM_0 {
+            hGlobal: global_bytes(bytes)?,
+        },
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -293,6 +309,29 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(unsafe { object.QueryGetData(&f) }, S_OK);
+            if kind == ClipboardKind::Files {
+                for (name, expected) in [
+                    (w!("Preferred DropEffect"), &1u32.to_le_bytes()[..]),
+                    (
+                        w!("Rustboard.Origin.v1"),
+                        super::super::virtual_files::ORIGIN,
+                    ),
+                ] {
+                    unsafe {
+                        let request = FORMATETC {
+                            cfFormat: RegisterClipboardFormatW(name) as u16,
+                            ..f
+                        };
+                        let mut result = object.GetData(&request).unwrap();
+                        let h = result.u.hGlobal;
+                        let p = GlobalLock(h).cast::<u8>();
+                        assert!(!p.is_null());
+                        assert_eq!(std::slice::from_raw_parts(p, expected.len()), expected);
+                        let _ = GlobalUnlock(h);
+                        ReleaseStgMedium(&mut result);
+                    }
+                }
+            }
             assert!(d.deadline.get().is_none());
             let b = node.clone();
             let p = peer.clone();

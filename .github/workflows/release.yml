@@ -1,32 +1,29 @@
 name: Release
-run-name: Release ${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+run-name: Release ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || 'validation' }}
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Version (X.Y.Z, without v)'
+      tag:
+        description: 'Release tag (vX.Y.Z, vX.Y.Z-beta.N or vX.Y.Z-rc.N). Leave blank to validate only.'
         type: string
-        required: true
       notice:
-        description: 'Optional Markdown above the changelog (e.g. compatibility notes)'
+        description: 'Markdown before grouped changes'
         type: string
-        required: false
-      prerelease:
-        description: 'Mark as a pre-release'
-        type: boolean
-        default: false
-  release:
-    types: [published]
+      notes:
+        description: 'Complete Markdown override (replaces notice and changes)'
+        type: string
+  push:
+    tags: ['v*']
 env:
-  RELEASE_TAG: ${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+  RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 jobs:
   build:
-    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -49,12 +46,14 @@ jobs:
         with:
           python-version: '3.13'
       - name: Prepare version
-        if: github.event_name == 'workflow_dispatch'
         shell: bash
-        run: python scripts/prepare-release.py "$RELEASE_TAG"
-      - name: Validate version tag
-        shell: bash
-        run: python -c 'import os,tomllib; assert os.environ["RELEASE_TAG"] == "v"+tomllib.load(open("Cargo.toml","rb"))["package"]["version"]'
+        run: |
+          if [[ -z "$RELEASE_TAG" ]]; then
+            python -c 'import tomllib; print("PACKAGE_TAG=v"+tomllib.load(open("Cargo.toml","rb"))["package"]["version"])' >> "$GITHUB_ENV"
+          else
+            python scripts/prepare-release.py "$RELEASE_TAG" ${{ github.event_name == 'push' && '--pushed' || '' }}
+            echo "PACKAGE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          fi
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libsecret-1-0 libdbus-1-dev pkg-config
       - name: Check
@@ -65,7 +64,7 @@ jobs:
         run: ./platforms/windows/scripts/package.ps1 -OutputRoot target/release-assets
       - if: runner.os == 'Windows'
         run: |
-          python scripts/release-manifests.py --windows-only --tag $env:RELEASE_TAG --assets target/release-assets --output target/manifests
+          python scripts/release-manifests.py --windows-only --tag $env:PACKAGE_TAG --assets target/release-assets --output target/manifests
           ./platforms/windows/scripts/test-scoop.ps1
       - name: Set up Homebrew
         if: runner.os == 'Linux'
@@ -75,7 +74,7 @@ jobs:
         run: |
           cargo build --release --locked --bins
           python platforms/linux/scripts/package.py
-          python scripts/release-manifests.py --linux-only --tag "$RELEASE_TAG" --assets target/release-assets --output target/manifests
+          python scripts/release-manifests.py --linux-only --tag "$PACKAGE_TAG" --assets target/release-assets --output target/manifests
       - name: Test Linux Homebrew installation
         if: runner.os == 'Linux'
         timeout-minutes: 15
@@ -92,22 +91,23 @@ jobs:
         timeout-minutes: 3
         run: bash platforms/macos/scripts/test-install.sh
       - name: Sign with Developer ID
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.RELEASE_TAG != ''
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: bash platforms/macos/scripts/ci-sign.sh
       - name: Notarize macOS executables and staple the app
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.RELEASE_TAG != ''
         env:
           MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
         run: bash platforms/macos/scripts/notarize.sh
-      - if: runner.os == 'macOS'
+      - if: runner.os == 'macOS' && env.RELEASE_TAG != ''
         run: python platforms/macos/scripts/package.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: env.RELEASE_TAG != ''
         with:
           name: release-${{ matrix.os }}
           if-no-files-found: error
@@ -116,12 +116,14 @@ jobs:
             target/release-assets/*.tar.gz
             target/release-assets/*.sha256
   publish:
+    if: github.event_name == 'push' || inputs.tag != ''
     needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      PRERELEASE: ${{ contains(inputs.tag || github.ref_name, '-') && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -131,46 +133,42 @@ jobs:
         with:
           python-version: '3.13'
       - name: Generate release notes
-        if: github.event_name == 'workflow_dispatch'
         env:
           RELEASE_NOTICE: ${{ inputs.notice }}
-        run: python scripts/prepare-release.py "$RELEASE_TAG" --notes notes.md --notice="$RELEASE_NOTICE"
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          python scripts/prepare-release.py "$RELEASE_TAG" ${{ github.event_name == 'push' && '--pushed' || '' }} \
+            --notes notes.md --notice="$RELEASE_NOTICE" --override="$RELEASE_NOTES"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: release-*
           path: assets
           merge-multiple: true
       - name: Gather assets and validate manifests
+        if: env.PRERELEASE == 'false'
         run: |
           python scripts/release-manifests.py --tag "$RELEASE_TAG" --assets assets --output manifests
           cp manifests/Casks/rustboard.rb assets/
           tar -czf assets/package-manifests.tar.gz -C manifests .
-      - name: Publish release
+      - name: Commit release version
         if: github.event_name == 'workflow_dispatch'
-        env:
-          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           git add -- Cargo.toml Cargo.lock
           if ! git diff --cached --quiet; then
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "chore(release): prepare $RELEASE_TAG"
           fi
           git push origin HEAD:refs/heads/main
+      - name: Publish release
+        run: |
           gh release create "$RELEASE_TAG" assets/* --target "$(git rev-parse HEAD)" \
             --title "$RELEASE_TAG - $(date -u +%Y.%m.%d)" --notes-file notes.md --prerelease="$PRERELEASE"
-      - name: Upload assets to an existing release
-        if: github.event_name == 'release'
-        run: |
-          count=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')
-          if [[ "$count" != 0 ]]; then
-            echo "Release already has assets; do not overwrite published files."
-            exit 1
-          fi
-          gh release upload "$RELEASE_TAG" assets/*
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: env.PRERELEASE == 'false'
         with:
           name: package-manifests
           path: manifests/
   distribute:
+    if: ${{ !contains(inputs.tag || github.ref_name, '-') }}
     needs: publish
     runs-on: ubuntu-24.04
     permissions:

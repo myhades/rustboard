@@ -93,6 +93,38 @@ class ReleaseManifests(unittest.TestCase):
 
 
 class ReleaseNotes(unittest.TestCase):
+    def test_prerelease_sequence_and_notes_override(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            git = ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                   "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+            for args in [("init", "-q"), ("commit", "--allow-empty", "-qm", "base"),
+                         ("tag", "v0.2.1"), ("commit", "--allow-empty", "-qm", "fix(net): preserve Case")]:
+                subprocess.run([*git, *args], cwd=path, check=True)
+            for file in ("Cargo.toml", "Cargo.lock"):
+                (path / file).write_text('[package]\nname = "rustboard"\nversion = "0.2.1"\n')
+
+            def prepare(tag, *args):
+                return subprocess.run(
+                    [sys.executable, str(root / "scripts/prepare-release.py"), tag, "--notes", "notes.md", *args],
+                    cwd=path, capture_output=True, text=True,
+                )
+
+            for invalid in ("0.3.0", "v0.3.0-beta.0", "v0.3.0-rc", "v0.3.0-preview.1", "v0.2.1"):
+                self.assertNotEqual(prepare(invalid).returncode, 0)
+            for tag in ("v0.3.0-beta.2", "v0.3.0-beta.10", "v0.3.0-rc.1"):
+                result = prepare(tag, "--notice", "ignored", "--override", "# Custom\n\nOnly this")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((path / "notes.md").read_text(), "# Custom\n\nOnly this")
+                for file in ("Cargo.toml", "Cargo.lock"):
+                    self.assertIn(f'version = "{tag[1:]}"', (path / file).read_text())
+                subprocess.run([*git, "tag", tag], cwd=path, check=True)
+                self.assertEqual(prepare(tag, "--pushed").returncode, 0)
+                self.assertNotEqual(prepare(tag).returncode, 0)
+            self.assertNotEqual(prepare("v0.3.0-beta.11").returncode, 0)
+            self.assertEqual(prepare("v0.3.0").returncode, 0)
+            self.assertIn("v0.2.1...v0.3.0", (path / "notes.md").read_text())
+
     def test_optional_notice_preserves_commit_subjects(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work)

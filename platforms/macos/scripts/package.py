@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Package the signed macOS app, binaries and installation scripts."""
-import argparse,hashlib,subprocess,tarfile,tomllib
+import argparse,hashlib,subprocess,tarfile,tempfile,tomllib
 args=argparse.ArgumentParser()
 args.add_argument("--release-url", help="HTTPS URL of this exact archive after upload")
 options=args.parse_args()
@@ -10,8 +10,6 @@ root=Path(__file__).resolve().parents[3];out=root/'target/macos'
 subprocess.run(['codesign','--verify','--deep','--strict',str(out/'Rustboard.app')],check=True)
 for name in ['rustboardd','rustboard']:
     subprocess.run(['codesign','--verify','--strict',str(out/'bin'/name)],check=True)
-info=subprocess.run(['codesign','-dv',str(out/'bin/rustboardd')],capture_output=True,text=True,check=True).stderr
-if 'TeamIdentifier=not set' in info or 'TeamIdentifier=' not in info:raise SystemExit('Signed Apple-team artifacts required')
 arch=subprocess.check_output(['lipo','-archs',str(out/'bin/rustboardd')],text=True).strip()
 if arch not in ('arm64','x86_64'):raise SystemExit('Expected a single supported architecture')
 version=tomllib.loads((root/'Cargo.toml').read_text())['package']['version']
@@ -26,6 +24,11 @@ with tarfile.open(archive,'w:gz') as tar:
     for name in ['install.sh','uninstall.sh','purge.sh','restart.sh','path.py']:tar.add(root/'platforms/macos/scripts'/name,arcname='platforms/macos/scripts/'+name,filter=executable_scripts)
     tar.add(root/'LICENSE',arcname='LICENSE')
     tar.add(root/'README.md',arcname='README.md')
+with tempfile.TemporaryDirectory() as check:
+    subprocess.run(['tar','-xzf',archive,'-C',check],check=True)
+    subprocess.run(['xcrun','stapler','validate',Path(check)/'Rustboard.app'],check=True)
+    for item in ['Rustboard.app','bin/rustboard','bin/rustboardd']:
+        subprocess.run(['codesign','--verify','--strict','--check-notarization',Path(check)/item],check=True)
 hasher=hashlib.sha256()
 with archive.open('rb') as stream:
     for block in iter(lambda: stream.read(1024*1024), b''):hasher.update(block)

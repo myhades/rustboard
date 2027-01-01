@@ -22,7 +22,10 @@ security unlock-keychain -p "$password" "$keychain"
 security import "$p12" -P "$MACOS_CERTIFICATE_PASSWORD" -k "$keychain" -t cert -f pkcs12 -T /usr/bin/codesign >/dev/null
 security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$keychain" >/dev/null
 security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+if ! security find-identity -v -p codesigning "$keychain" | grep -F "$MACOS_SIGN_IDENTITY \"Developer ID Application:" >/dev/null; then
+  echo 'Expected a valid Developer ID Application identity' >&2
+  exit 1
+fi
 export SIGN_IDENTITY="$MACOS_SIGN_IDENTITY"
 bash platforms/macos/scripts/sign.sh
-# Verify launch of the signed CLI on a fresh runner. This is NOT GUI/File Provider acceptance.
-target/macos/bin/rustboard help
+target/macos/bin/rustboard version

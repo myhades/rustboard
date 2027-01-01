@@ -32,7 +32,7 @@ jobs:
       matrix:
         os: [windows-2022, ubuntu-24.04, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 150 || 30 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -91,13 +91,20 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 3
         run: bash platforms/macos/scripts/test-install.sh
-      - name: Sign without notarization
+      - name: Sign with Developer ID
         if: runner.os == 'macOS'
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: bash platforms/macos/scripts/ci-sign.sh
+      - name: Notarize macOS executables and staple the app
+        if: runner.os == 'macOS'
+        env:
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: bash platforms/macos/scripts/notarize.sh
       - if: runner.os == 'macOS'
         run: python platforms/macos/scripts/package.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

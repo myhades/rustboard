@@ -161,7 +161,7 @@ jobs:
       - name: Publish release
         run: |
           gh release create "$RELEASE_TAG" assets/* --target "$(git rev-parse HEAD)" \
-            --title "$RELEASE_TAG - $(date -u +%Y.%m.%d)" --notes-file notes.md --prerelease="$PRERELEASE"
+            --title "$RELEASE_TAG" --notes-file notes.md --prerelease="$PRERELEASE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: env.PRERELEASE == 'false'
         with:

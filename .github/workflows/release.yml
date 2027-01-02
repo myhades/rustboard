@@ -187,14 +187,14 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: release-*
-          path: assets
+          path: ${{ runner.temp }}/release-assets
           merge-multiple: true
       - name: Gather assets and validate manifests
         if: env.PRERELEASE == 'false'
         run: |
-          python scripts/release-manifests.py --tag "$RELEASE_TAG" --assets assets --output manifests
-          cp manifests/Casks/rustboard.rb assets/
-          tar -czf assets/package-manifests.tar.gz -C manifests .
+          python scripts/release-manifests.py --tag "$RELEASE_TAG" --assets "$RUNNER_TEMP/release-assets" --output manifests
+          cp manifests/Casks/rustboard.rb "$RUNNER_TEMP/release-assets/"
+          tar -czf "$RUNNER_TEMP/release-assets/package-manifests.tar.gz" -C manifests .
       - name: Commit release version
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -205,7 +205,7 @@ jobs:
           git push origin HEAD:refs/heads/main
       - name: Publish release
         run: |
-          gh release create "$RELEASE_TAG" assets/* --target "$(git rev-parse HEAD)" \
+          gh release create "$RELEASE_TAG" "$RUNNER_TEMP/release-assets/"* --target "$(git rev-parse HEAD)" \
             --title "$RELEASE_TAG" --notes-file notes.md --prerelease="$PRERELEASE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: env.PRERELEASE == 'false'

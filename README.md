@@ -39,7 +39,7 @@ brew install --cask myhades/rustboard/rustboard
 
 Alternatively, download the latest [release](https://github.com/myhades/rustboard/releases/latest), then install it using the bundled scripts under `platforms/<os>/scripts/`.
 
-**For macOS:** Due to lack of notarization, you need to manually allow "rustboard", "rustboardd" and "Rustboard.app" under **System Settings - Privacy & Security** and click **Open Anyway** on macOS, then grant Local Network and Full Disk Access permissions.
+**For macOS:** Grant `Local Network` and `Full Disk Access` permissions under System Settings - Privacy & Security.
 
 **For Linux:** Both X11 and Wayland sessions are supported. Wayland requires GNOME or a desktop implementing ext-data-control-v1, such as a compatible KDE Plasma version. Additionally, `systemd user services`, `FUSE 3` and a Secret Service-compatible `keyring` are required.
 

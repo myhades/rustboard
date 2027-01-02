@@ -46,56 +46,25 @@ impl Clipboard {
             Self::DataControl(c) => c.poll(),
         }
     }
-    pub fn publish_content(
-        &mut self,
-        content: &crate::core::Content,
-        image: Option<Vec<u8>>,
-    ) -> Result<()> {
-        use base64::Engine;
-        let mut formats = HashMap::new();
-        match content {
-            crate::core::Content::Text { text, html, rtf } => {
-                let bytes = Arc::new(text.as_bytes().to_vec());
-                for mime in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"] {
-                    formats.insert(mime.into(), bytes.clone());
-                }
-                if let Some(html) = html {
-                    formats.insert("text/html".into(), Arc::new(html.as_bytes().to_vec()));
-                }
-                if let Some(rtf) = rtf {
-                    let bytes = Arc::new(base64::prelude::BASE64_STANDARD.decode(rtf)?);
-                    formats.insert("text/rtf".into(), bytes.clone());
-                    formats.insert("application/rtf".into(), bytes);
-                }
-            }
-            crate::core::Content::Image { image: entry } => {
-                formats.insert(entry.media_type.clone(), Arc::new(image.unwrap()));
-            }
-            _ => anyhow::bail!("not clipboard data"),
+    pub fn publish(&mut self, bytes: Bytes, pending: Option<Pending>) -> Result<()> {
+        if let Some(p) = pending
+            && p.resolve(&bytes)
+        {
+            return Ok(());
         }
-        self.publish_formats(formats)
+        self.publish_formats(
+            bytes
+                .into_iter()
+                .map(|(k, b)| (k, Arc::new(std::sync::OnceLock::from(Some(b)))))
+                .collect(),
+        )
     }
-    pub fn publish_files(&mut self, paths: &[PathBuf], cut: bool) -> Result<()> {
-        let uris: Vec<_> = paths.iter().map(|p| uri(p)).collect();
-        self.publish_formats(HashMap::from([
-            (
-                "application/x-kde-cutselection".into(),
-                Arc::new(if cut { b"1".to_vec() } else { b"0".to_vec() }),
-            ),
-            (
-                "text/uri-list".into(),
-                Arc::new(format!("{}\r\n", uris.join("\r\n")).into_bytes()),
-            ),
-            (
-                "x-special/gnome-copied-files".into(),
-                Arc::new(
-                    format!("{}\n{}", if cut { "cut" } else { "copy" }, uris.join("\n"))
-                        .into_bytes(),
-                ),
-            ),
-        ]))
+    pub fn prepare(&mut self, event: crate::core::engine::Preparation) -> Result<Pending> {
+        let pending = Pending::new(event);
+        self.publish_formats(pending.formats.clone())?;
+        Ok(pending)
     }
-    fn publish_formats(&mut self, formats: HashMap<String, Arc<Vec<u8>>>) -> Result<()> {
+    fn publish_formats(&mut self, formats: Formats) -> Result<()> {
         match self {
             Self::X11(c) => c.publish_formats(formats),
             Self::Gnome(c) => c.publish_formats(formats),
@@ -111,6 +80,93 @@ impl Clipboard {
     }
 }
 
+type Bytes = HashMap<String, Arc<Vec<u8>>>;
+type Slot = Arc<std::sync::OnceLock<Option<Arc<Vec<u8>>>>>;
+type Formats = HashMap<String, Slot>;
+
+pub struct Pending {
+    pub event: crate::core::engine::Preparation,
+    formats: Formats,
+}
+impl Pending {
+    // Requests already in flight keep their original slots even if ownership changes.
+    fn resolve(&self, bytes: &Bytes) -> bool {
+        for (mime, slot) in &self.formats {
+            let _ = slot.set(bytes.get(mime).cloned());
+        }
+        self.formats.len() == bytes.len() && self.formats.keys().all(|k| bytes.contains_key(k))
+    }
+
+    fn new(event: crate::core::engine::Preparation) -> Self {
+        use crate::core::ClipboardKind;
+        let types: &[&str] = match event.kind {
+            ClipboardKind::Text => &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"],
+            ClipboardKind::Image => &["image/png", "image/jpeg"],
+            ClipboardKind::Files => &[
+                "text/uri-list",
+                "x-special/gnome-copied-files",
+                "application/x-kde-cutselection",
+            ],
+        };
+        let formats: Formats = types
+            .iter()
+            .map(|m| (m.to_string(), Slot::default()))
+            .collect();
+        Self { event, formats }
+    }
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        for slot in self.formats.values() {
+            let _ = slot.set(None);
+        }
+    }
+}
+
+pub fn content_formats(content: &crate::core::Content, image: Option<Vec<u8>>) -> Result<Bytes> {
+    use base64::Engine;
+    let mut formats = HashMap::new();
+    match content {
+        crate::core::Content::Text { text, html, rtf } => {
+            let bytes = Arc::new(text.as_bytes().to_vec());
+            for mime in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"] {
+                formats.insert(mime.into(), bytes.clone());
+            }
+            if let Some(html) = html {
+                formats.insert("text/html".into(), Arc::new(html.as_bytes().to_vec()));
+            }
+            if let Some(rtf) = rtf {
+                let bytes = Arc::new(base64::prelude::BASE64_STANDARD.decode(rtf)?);
+                formats.insert("text/rtf".into(), bytes.clone());
+                formats.insert("application/rtf".into(), bytes);
+            }
+        }
+        crate::core::Content::Image { image: entry } => {
+            formats.insert(entry.media_type.clone(), Arc::new(image.unwrap()));
+        }
+        _ => anyhow::bail!("not clipboard data"),
+    }
+    Ok(formats)
+}
+pub fn file_formats(paths: &[PathBuf], cut: bool) -> Bytes {
+    let uris: Vec<_> = paths.iter().map(|p| uri(p)).collect();
+    HashMap::from([
+        (
+            "application/x-kde-cutselection".into(),
+            Arc::new(if cut { b"1".to_vec() } else { b"0".to_vec() }),
+        ),
+        (
+            "text/uri-list".into(),
+            Arc::new(format!("{}\r\n", uris.join("\r\n")).into_bytes()),
+        ),
+        (
+            "x-special/gnome-copied-files".into(),
+            Arc::new(
+                format!("{}\n{}", if cut { "cut" } else { "copy" }, uris.join("\n")).into_bytes(),
+            ),
+        ),
+    ])
+}
 fn capture_types(types: &[&str]) -> Vec<&'static str> {
     let first = |names: &[&'static str]| names.iter().copied().find(|m| types.contains(m));
     if let Some(mime) = first(&["x-special/gnome-copied-files"]) {

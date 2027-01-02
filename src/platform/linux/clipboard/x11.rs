@@ -47,7 +47,8 @@ pub struct Clipboard {
     pending: Option<Pending>,
     remaining: Vec<Atom>,
     captured: Option<Captured>,
-    formats: Vec<(Atom, Arc<Vec<u8>>)>,
+    formats: Vec<(Atom, super::Slot)>,
+    waiting: Vec<(SelectionRequestEvent, super::Slot, Instant)>,
     sends: HashMap<(Window, Atom), Sending>,
 }
 impl Clipboard {
@@ -88,6 +89,7 @@ impl Clipboard {
             remaining: Vec::new(),
             captured: None,
             formats: vec![],
+            waiting: vec![],
             sends: HashMap::new(),
         })
     }
@@ -223,6 +225,22 @@ impl Clipboard {
         Ok(None)
     }
     fn request(&mut self, e: SelectionRequestEvent) -> Result<()> {
+        let slot = self
+            .formats
+            .iter()
+            .find(|(a, _)| *a == e.target)
+            .map(|(_, slot)| slot);
+        if e.selection == self.atoms.CLIPBOARD
+            && let Some(slot) = slot
+            && slot.get().is_none()
+            && self.waiting.len() < 8
+        {
+            self.waiting.push((e, slot.clone(), Instant::now()));
+            return Ok(());
+        }
+        self.reply(e, slot.and_then(|s| s.get()?.clone()))
+    }
+    fn reply(&mut self, e: SelectionRequestEvent, data: Option<Arc<Vec<u8>>>) -> Result<()> {
         let property = if e.property == NONE {
             e.target
         } else {
@@ -241,7 +259,7 @@ impl Clipboard {
                     &targets,
                 )?;
                 accepted = true;
-            } else if let Some((_, bytes)) = self.formats.iter().find(|(a, _)| *a == e.target) {
+            } else if let Some(bytes) = &data {
                 if bytes.len() <= 60000 {
                     self.conn.change_property8(
                         PropMode::REPLACE,
@@ -293,6 +311,18 @@ impl Clipboard {
         Ok(())
     }
     pub fn poll(&mut self) -> Result<Option<Captured>> {
+        for i in (0..self.waiting.len()).rev() {
+            let (_, slot, start) = &self.waiting[i];
+            let data = if start.elapsed() >= Duration::from_secs(5) {
+                None
+            } else if let Some(value) = slot.get() {
+                value.clone()
+            } else {
+                continue;
+            };
+            let (e, _, _) = self.waiting.swap_remove(i);
+            self.reply(e, data)?;
+        }
         self.sends
             .retain(|_, s| s.touched.elapsed() < Duration::from_secs(5));
         if self
@@ -397,7 +427,7 @@ impl Clipboard {
         self.conn.flush()?;
         Ok(captured)
     }
-    pub fn publish_formats(&mut self, formats: HashMap<String, Arc<Vec<u8>>>) -> Result<()> {
+    pub fn publish_formats(&mut self, formats: super::Formats) -> Result<()> {
         self.formats = formats
             .into_iter()
             .map(|(mime, bytes)| {

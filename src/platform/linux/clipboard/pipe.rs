@@ -4,7 +4,6 @@ use std::{
     fs::File,
     io::{Read, Write},
     os::fd::AsRawFd,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -69,12 +68,12 @@ impl Receiving {
 
 pub(super) struct Sending {
     file: File,
-    bytes: Arc<Vec<u8>>,
+    bytes: super::Slot,
     offset: usize,
     touched: Instant,
 }
 impl Sending {
-    pub fn new(file: File, bytes: Arc<Vec<u8>>) -> Result<Self> {
+    pub fn new(file: File, bytes: super::Slot) -> Result<Self> {
         nonblocking(&file)?;
         Ok(Self {
             file,
@@ -88,7 +87,13 @@ impl Sending {
             self.touched.elapsed() < TIMEOUT,
             "clipboard write timed out"
         );
-        match self.file.write(&self.bytes[self.offset..]) {
+        let Some(value) = self.bytes.get() else {
+            return Ok(false);
+        };
+        let Some(bytes) = value else {
+            anyhow::bail!("clipboard transfer cancelled");
+        };
+        match self.file.write(&bytes[self.offset..]) {
             Ok(n) => {
                 self.offset += n;
                 self.touched = Instant::now();
@@ -100,6 +105,67 @@ impl Sending {
                 ) => {}
             Err(e) => return Err(e.into()),
         }
-        Ok(self.offset == self.bytes.len())
+        Ok(self.offset == bytes.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Bytes, Pending};
+    use super::*;
+    use crate::core::{ClipboardKind, engine::Preparation};
+    use std::{
+        os::{fd::OwnedFd, unix::net::UnixStream},
+        sync::Arc,
+    };
+
+    #[test]
+    fn early_transfer_waits_for_its_mime_or_fails_without_writing() {
+        for (kind, mime) in [
+            (ClipboardKind::Text, "UTF8_STRING"),
+            (ClipboardKind::Image, "image/png"),
+            (ClipboardKind::Image, "image/jpeg"),
+            (ClipboardKind::Files, "text/uri-list"),
+            (ClipboardKind::Files, "x-special/gnome-copied-files"),
+        ] {
+            let pending = Pending::new(Preparation {
+                device: "peer".into(),
+                sequence: 1,
+                kind,
+                started: Instant::now(),
+            });
+            let (mut reader, writer) = UnixStream::pair().unwrap();
+            let mut send = Sending::new(
+                File::from(OwnedFd::from(writer)),
+                pending.formats[mime].clone(),
+            )
+            .unwrap();
+            assert!(!send.poll().unwrap());
+            pending.resolve(&Bytes::from([(mime.into(), Arc::new(b"ready".to_vec()))]));
+            drop(pending);
+            assert!(send.poll().unwrap());
+            let mut bytes = [0; 5];
+            reader.read_exact(&mut bytes).unwrap();
+            assert_eq!(&bytes, b"ready");
+        }
+        let pending = Pending::new(Preparation {
+            device: "peer".into(),
+            sequence: 2,
+            kind: ClipboardKind::Text,
+            started: Instant::now(),
+        });
+        let (reader, writer) = UnixStream::pair().unwrap();
+        let mut send = Sending::new(
+            File::from(OwnedFd::from(writer)),
+            pending.formats["text/plain"].clone(),
+        )
+        .unwrap();
+        send.touched -= TIMEOUT;
+        assert!(send.poll().is_err());
+        send.touched = Instant::now();
+        drop(pending);
+        assert!(send.poll().is_err());
+        drop(send);
+        assert_eq!(reader.take(1).read(&mut [0]).unwrap(), 0);
     }
 }

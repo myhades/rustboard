@@ -1,5 +1,5 @@
 use super::{
-    Captured,
+    Captured, Formats,
     pipe::{Receiving, Sending},
 };
 use anyhow::{Context, Result};
@@ -9,11 +9,7 @@ use dbus::{
     message::MatchRule,
 };
 use std::{
-    collections::HashMap,
-    fs::File,
-    os::fd::FromRawFd,
-    sync::{Arc, atomic::Ordering},
-    time::Duration,
+    collections::HashMap, fs::File, os::fd::FromRawFd, sync::atomic::Ordering, time::Duration,
 };
 
 const BUS: &str = "org.gnome.Mutter.RemoteDesktop";
@@ -23,7 +19,7 @@ pub struct Clipboard {
     conn: Connection,
     path: dbus::Path<'static>,
     owner: String,
-    formats: HashMap<String, Arc<Vec<u8>>>,
+    formats: Formats,
     receiving: Vec<Receiving>,
     captured: Option<Captured>,
     sending: Vec<(u32, Sending)>,
@@ -216,7 +212,7 @@ impl Clipboard {
         }
         Ok(captured)
     }
-    pub fn publish_formats(&mut self, formats: HashMap<String, Arc<Vec<u8>>>) -> Result<()> {
+    pub fn publish_formats(&mut self, formats: Formats) -> Result<()> {
         self.receiving.clear();
         self.captured = None;
         let mut options = PropMap::new();

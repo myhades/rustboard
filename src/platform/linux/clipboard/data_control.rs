@@ -1,5 +1,5 @@
 use super::{
-    Captured,
+    Captured, Formats,
     pipe::{Receiving, Sending},
 };
 use anyhow::{Context, Result, ensure};
@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     fs::File,
     os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
-    sync::{Arc, atomic::Ordering},
+    sync::atomic::Ordering,
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -17,8 +17,6 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1 as device, ext_data_control_manager_v1 as manager,
     ext_data_control_offer_v1 as offer, ext_data_control_source_v1 as source,
 };
-
-type Formats = HashMap<String, Arc<Vec<u8>>>;
 
 #[derive(Default)]
 struct State {

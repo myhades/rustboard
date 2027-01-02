@@ -72,6 +72,7 @@ pub fn run() -> Result<()> {
     server.spawn(node.clone());
     node.start_sync();
     log::info!(target: "agent", "started");
+    let mut pending: Option<clipboard::Pending> = None;
     let mut presented = None;
     let mut image_digest: Option<(String, [u8; 32])> = None;
     let mut download = crate::app::image_file::Download::default();
@@ -143,12 +144,22 @@ pub fn run() -> Result<()> {
             }
             _ => {}
         }
-        let current = {
+        let (empty, preparing, matching) = {
             let mut engine = node.engine.lock().unwrap();
             engine.expire();
-            engine.current.as_ref().map(|o| o.offer_id.clone())
+            let matching = pending
+                .as_ref()
+                .is_some_and(|p| engine.current.as_ref().is_some_and(|o| p.event.matches(o)));
+            (engine.current.is_none(), engine.preparing.clone(), matching)
         };
-        if presented.is_some() && current.is_none() {
+        if let Some(event) = preparing {
+            if !pending.as_ref().is_some_and(|p| {
+                p.event.sequence == event.sequence && p.event.device == event.device
+            }) {
+                pending = Some(clipboard.prepare(event)?);
+                presented = None;
+            }
+        } else if !matching && (pending.take().is_some() || presented.is_some() && empty) {
             clipboard.clear_owned()?;
             presented = None;
         }
@@ -160,24 +171,31 @@ pub fn run() -> Result<()> {
             }
         };
         if let Some((offer, _, image)) = incoming
-            && current.as_ref() == Some(&offer.offer_id)
+            && node
+                .engine
+                .lock()
+                .unwrap()
+                .current
+                .as_ref()
+                .is_some_and(|o| o.offer_id == offer.offer_id)
         {
             image_digest = image
                 .as_ref()
                 .map(|bytes| (offer.offer_id.clone(), Sha256::digest(bytes).into()));
-            match &offer.content {
+            let bytes = match &offer.content {
                 Content::Text { .. } | Content::Image { .. } => {
-                    clipboard.publish_content(&offer.content, image)?
+                    clipboard::content_formats(&offer.content, image)?
                 }
-                Content::Files { files } => clipboard.publish_files(
+                Content::Files { files } => clipboard::file_formats(
                     &files
                         .iter()
                         .filter(|f| !f.relative_path.contains('/'))
                         .map(|f| mount.join(&offer.offer_id).join(&f.relative_path))
                         .collect::<Vec<_>>(),
                     offer.cut,
-                )?,
-            }
+                ),
+            };
+            clipboard.publish(bytes, pending.take().filter(|p| p.event.matches(&offer)))?;
             presented = Some(offer.offer_id);
             log::debug!(target: "clipboard", "publication complete");
         }

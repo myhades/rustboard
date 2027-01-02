@@ -619,7 +619,7 @@ fn conflicting_connection_keeps_responsive_peer_and_replaces_unresponsive_peer()
     sb.join().unwrap();
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn preparation_cancel_and_newer_local_copy_win_over_late_data() {
     let (a, b, pa, pb, la, lb) = pair();

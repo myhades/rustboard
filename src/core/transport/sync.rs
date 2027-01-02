@@ -97,7 +97,7 @@ impl Read for ControlReader<'_> {
 }
 
 impl Node {
-    #[cfg(any(target_os = "macos", all(test, windows)))]
+    #[cfg(any(target_os = "macos", test))]
     pub fn announce(&self, message: Message) {
         for state in self.peer_connections.lock().unwrap().values() {
             if let Some(control) = &state.connection {
@@ -241,7 +241,7 @@ impl Node {
                         event_sequence,
                         kind,
                     } => {
-                        if cfg!(windows) {
+                        if cfg!(any(windows, target_os = "linux")) {
                             let mut engine = self.engine.lock().unwrap();
                             if engine.prepare(peer.device(), event_sequence, kind)? {
                                 drop(engine);
@@ -320,7 +320,7 @@ impl Node {
             return;
         }
         state.connection = None;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let mut engine = self.engine.lock().unwrap();
             if engine

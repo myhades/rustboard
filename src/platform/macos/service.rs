@@ -50,13 +50,15 @@ pub fn start(register: bool) -> Result<()> {
         "agent is not installed"
     );
     if crate::app::cli::request(&["status"]).is_err() {
-        let output = Command::new("/usr/bin/pluginkit")
-            .arg("-a")
-            .arg(app.join("Contents/PlugIns/RustboardProvider.appex"))
+        // Launch Services must discover the extension through its containing app.
+        // Wait for macOS to finish the first-open check before registering the domain.
+        let output = Command::new("/usr/bin/open")
+            .args(["-n", "-W"])
+            .arg(&app)
             .output()?;
         ensure!(
             output.status.success(),
-            "File Provider registration failed: {}",
+            "cannot open Rustboard.app: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
         let output = Command::new(app.join("Contents/MacOS/Rustboard"))

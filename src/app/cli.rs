@@ -223,16 +223,22 @@ fn pair(target: Option<&str>) -> Result<()> {
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing session"))?
         .to_string();
-    struct Cancel(String);
+    struct Cancel {
+        id: String,
+        prompt_open: bool,
+    }
     impl Drop for Cancel {
         fn drop(&mut self) {
-            if request(&["pair-cancel", &self.0]).is_err() {
+            if self.prompt_open {
+                println!();
+            }
+            if request(&["pair-cancel", &self.id]).is_err() {
                 return;
             }
             // Wait until the worker releases its listener/socket before another pair can begin.
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while std::time::Instant::now() < deadline {
-                match request(&["pair-poll", &self.0]) {
+                match request(&["pair-poll", &self.id]) {
                     Ok(value) if matches!(value["phase"].as_str(), Some("failed" | "saved")) => {
                         break;
                     }
@@ -242,7 +248,10 @@ fn pair(target: Option<&str>) -> Result<()> {
             }
         }
     }
-    let _guard = Cancel(id.clone());
+    let mut guard = Cancel {
+        id: id.clone(),
+        prompt_open: false,
+    };
     println!(
         "Local fingerprint:\n  {}\nWaiting...",
         group(v["fingerprint"].as_str().unwrap_or(""))
@@ -285,10 +294,11 @@ fn pair(target: Option<&str>) -> Result<()> {
                     let _ = tx.send(ok);
                 });
                 prompted = true;
+                guard.prompt_open = true;
             }
             "saved" => {
                 println!("Peer added.");
-                drop(_guard);
+                drop(guard);
                 service::stop(false).and_then(|_| service::start(false))?;
                 return Ok(());
             }
@@ -296,6 +306,7 @@ fn pair(target: Option<&str>) -> Result<()> {
             _ => {}
         }
         if let Ok(ok) = rx.try_recv() {
+            guard.prompt_open = false;
             ensure!(!interrupt.interrupted(), "pairing cancelled");
             ensure!(ok, "pairing declined");
             let approval = request(&["pair-approve", &id])?;

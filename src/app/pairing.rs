@@ -185,7 +185,20 @@ pub fn control(node: &Arc<Node>, dir: &Path, args: &[String]) -> Result<Value> {
             s.done = true;
             s.phase = if result.is_ok() { "saved" } else { "failed" }.into();
             if let Err(e) = result {
-                s.error = e.to_string();
+                s.error = if e.downcast_ref::<std::io::Error>().is_some_and(|err| {
+                    matches!(
+                        err.kind(),
+                        std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::ConnectionAborted
+                    )
+                }) {
+                    log::debug!(target: "pairing", "peer disconnected: {e:#}");
+                    "peer disconnected".into()
+                } else {
+                    e.to_string()
+                };
             }
             s.socket = None;
         });

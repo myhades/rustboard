@@ -1,9 +1,9 @@
 cask "rustboard" do
-  version "0.2.1"
+  version "0.3.0"
   on_macos do
-    sha256 arm: "e5f8067fac52c745d5629a076dfd8efb98a6763c3b198098c2f4c65b97ae9271", intel: "7f12db3ad222bc25806350c3b5aed16c496b38fabdbccac9356a11d3d3670b59"
+    sha256 arm: "da196cf3edf8bab4221d5a175058af9bdb9f2ed21ff8b218d621fbe2c8eef79b", intel: "50ee9c094cd43c5fd6355b626bb57a626ec47d9141f45dcf74bdbeaaffaab466"
     arch arm: "arm64", intel: "x86_64"
-    url "https://github.com/myhades/rustboard/releases/download/v0.2.1/rustboard-#{version}-macos-#{arch}.tar.gz"
+    url "https://github.com/myhades/rustboard/releases/download/v0.3.0/rustboard-#{version}-macos-#{arch}.tar.gz"
     name "Rustboard"
     desc "Native clipboard sync with lazy file transfer"
     homepage "https://github.com/myhades/rustboard"
@@ -31,8 +31,8 @@ cask "rustboard" do
     }
   end
   on_linux do
-    sha256 "88fa697e01e2c2453833a70f7b86bb9d0ad79cb855f02a4272d073ca706e6082"
-    url "https://github.com/myhades/rustboard/releases/download/v0.2.1/rustboard-0.2.1-linux-x86_64.tar.gz"
+    sha256 "583a95274dfaaa27d463facb67fcbcaa099b88937c850510725296d70fc70d13"
+    url "https://github.com/myhades/rustboard/releases/download/v0.3.0/rustboard-0.3.0-linux-x86_64.tar.gz"
     name "Rustboard"
     desc "Native clipboard sync with lazy file transfer"
     homepage "https://github.com/myhades/rustboard"

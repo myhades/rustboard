@@ -1,12 +1,12 @@
 {
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Native clipboard synchronization with lazy file transfer",
   "homepage": "https://github.com/myhades/rustboard",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/myhades/rustboard/releases/download/v0.3.0/rustboard-0.3.0-windows-x64.zip",
-      "hash": "103ec81b22f4224f8d63bb5e601b63d083e03c0d33823e57d847036c3ec0d978"
+      "url": "https://github.com/myhades/rustboard/releases/download/v0.3.1/rustboard-0.3.1-windows-x64.zip",
+      "hash": "f717aa98a84f3134d720e227e0dd6087e449fa01e00f8f4905b0972d70d23971"
     }
   },
   "bin": "bin/rustboard.exe",
